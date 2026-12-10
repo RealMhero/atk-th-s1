@@ -1,0 +1,152 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100dvh;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    font-family: "Plus Jakarta Sans", "Noto Sans Thai", system-ui, sans-serif;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  input,
+  textarea,
+  select {
+    user-select: text;
+    -webkit-user-select: text;
+    touch-action: manipulation;
+  }
+}
+
+.hud-safe-pad {
+  padding-top: max(0.45rem, env(safe-area-inset-top));
+  padding-bottom: max(0.45rem, env(safe-area-inset-bottom));
+  padding-left: max(0.5rem, env(safe-area-inset-left));
+  padding-right: max(0.5rem, env(safe-area-inset-right));
+}
+
+.font-display {
+  font-family: "Cinzel", "Noto Sans Thai", serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes dmgFloatUp {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.85);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, -6px) scale(1.08);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -34px) scale(0.92);
+  }
+}
+
+.dmg-popup {
+  animation: dmgFloatUp 0.9s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes knightSheen {
+  0% {
+    transform: translateX(-140%) skewX(-22deg);
+  }
+  100% {
+    transform: translateX(240%) skewX(-22deg);
+  }
+}
+
+/* Knight & God Era — Obsidian & Forged Gold Surfaces (no backdrop-filter) */
+.knight-panel {
+  background: linear-gradient(165deg, rgba(19, 21, 30, 0.94) 0%, rgba(10, 11, 17, 0.96) 100%);
+  border: 1.5px solid rgba(212, 169, 86, 0.58);
+  box-shadow:
+    inset 0 1px 0 rgba(254, 232, 174, 0.28),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.72),
+    0 10px 24px -6px rgba(0, 0, 0, 0.78);
+}
+
+.divine-panel {
+  background: linear-gradient(165deg, rgba(16, 26, 44, 0.94) 0%, rgba(9, 14, 24, 0.96) 100%);
+  border: 1.5px solid rgba(125, 211, 252, 0.65);
+  box-shadow:
+    inset 0 1px 0 rgba(224, 242, 254, 0.34),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.72),
+    0 0 20px -4px rgba(56, 189, 248, 0.35),
+    0 10px 24px -6px rgba(0, 0, 0, 0.78);
+}
+
+.tactile-hud-btn {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  will-change: transform;
+  transition:
+    transform 95ms cubic-bezier(0.16, 1, 0.3, 1),
+    filter 120ms ease,
+    opacity 120ms ease;
+}
+
+.tactile-hud-btn:active {
+  transform: scale(0.91);
+}
+
+.knight-btn {
+  position: relative;
+  overflow: hidden;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  will-change: transform;
+  transition:
+    transform 105ms cubic-bezier(0.16, 1, 0.3, 1),
+    filter 120ms ease,
+    border-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.knight-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 55%;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(254, 243, 199, 0.24) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  transform: translateX(-160%) skewX(-22deg);
+  pointer-events: none;
+}
+
+.knight-btn:hover::after {
+  animation: knightSheen 640ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.knight-btn:active {
+  transform: scale(0.95);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .knight-btn::after {
+    display: none;
+  }
+  .knight-btn,
+  .tactile-hud-btn {
+    transition: none;
+  }
+}

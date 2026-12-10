@@ -1,0 +1,816 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Award,
+  Compass,
+  Flame,
+  MapPin,
+  Shield,
+  Sparkles,
+  Swords,
+  TrendingUp,
+} from 'lucide-react';
+import type { WeaponMode } from '../../game/character';
+import {
+  computeKnightRank,
+  getSetPieceIconPath,
+  type InventoryState,
+  PIECE_SLOT_LABEL_TH,
+  SET_PIECE_NAMES_TH,
+} from '../../game/inventory';
+import {
+  ARMOR_SET_DEFS,
+  type ArmorSetTier,
+  computePlayerStats,
+  type EquippedGearMap,
+  GEAR_PIECE_ORDER,
+  getXpRequiredForLevel,
+  MAX_PLAYER_LEVEL,
+  MONSTER_TIER_STATS,
+} from '../../game/progression';
+import type { SkillKitId, SkillSlot } from '../../game/skills';
+import { BowIcon, KnightCrestIcon, OrnateModalFrame } from './OrnateModalFrame';
+
+export type CharacterInfoTab = 'overview' | 'stats' | 'exp';
+
+const SKILL_KIT_DETAILS: Record<
+  SkillKitId,
+  {
+    label: string;
+    skills: ReadonlyArray<{ slot: SkillSlot; name: string; desc: string }>;
+  }
+> = {
+  normal_sword: {
+    label: 'วิถีดาบโล่ (Normal Sword)',
+    skills: [
+      { slot: 1, name: 'ฟันสายฟ้าทลายฟ้า', desc: 'ฟาดฟัน 2 จังหวะต่อเนื่องปิดด้วยคลื่นเสยสายฟ้า' },
+      { slot: 2, name: 'โล่บูมเมอแรงสายฟ้า', desc: 'ขว้างโล่สายฟ้าวนกวาดศัตรูรอบเป้าหมายแล้วรับกลับ' },
+      { slot: 3, name: 'อัสนีบาตฟาดพิภพ', desc: 'ชูโล่เรียกสายฟ้าจากท้องฟ้าฟาดลงสู่เป้าหมายรอบตัว' },
+      { slot: 4, name: 'คอมโบคลื่นดาบแสง', desc: 'กระหน่ำฟัน 2 ครั้งแล้วแทงปล่อยคลื่นดาบสายฟ้าระยะไกล' },
+    ],
+  },
+  normal_bow: {
+    label: 'วิถีธนู (Normal Bow)',
+    skills: [
+      { slot: 1, name: 'ศรสายฟ้า 3 ทิศทาง', desc: 'ยิงลูกศรสายฟ้า 3 ดอกพร้อมกันทะลุแนวศัตรู' },
+      { slot: 2, name: 'ฝนธนูรูนสวรรค์', desc: 'ยิงขึ้นฟ้าเปิดวงเวทโปรยศรสายฟ้าลงมา 3 ระลอก' },
+      { slot: 3, name: 'ตีลังกาศรปฐพี', desc: 'กระโดดตีลังกายิงลงพื้นปลดปล่อยสายฟ้าปะทุรอบทิศ' },
+      { slot: 4, name: 'พายุศร 360 องศา', desc: 'หมุนตัวยิงศรสายฟ้ารอบตัว 3 รอบอย่างต่อเนื่อง' },
+    ],
+  },
+  seraph_sword: {
+    label: 'ดาบคู่เซราฟิม (Divine Sword)',
+    skills: [
+      { slot: 1, name: 'ระเบิดรัศมีปีกสวรรค์', desc: 'ชาร์จพลังในมือแล้วปลดปล่อยคลื่นแสงรอบตัว 360°' },
+      { slot: 2, name: 'ดาบคู่ตัดอากาศ', desc: 'ฟันไขว้ซ้าย-ขวาพลังสายฟ้าศักดิ์สิทธิ์ระยะกว้าง' },
+      { slot: 3, name: 'ทะยานฟันทิ่มพิภพ', desc: 'ฟันกวาดซ้าย กระโดดสูง แล้วปักดาบคู่ลงพื้นระเบิดสายฟ้า' },
+      { slot: 4, name: 'มหาดาบเทพประทาน', desc: 'ฟันเร็วเหนือแสง 4 ครั้ง ปิดฉากด้วยดาบยักษ์จากฟากฟ้า' },
+    ],
+  },
+  seraph_bow: {
+    label: 'ธนูเทพเซราฟิม (Divine Bow)',
+    skills: [
+      { slot: 1, name: 'มหาศรปีกเซราฟิม', desc: 'ง้างศรขนาดยักษ์พร้อมปีกเทพทะลวงเป้าหมาย' },
+      { slot: 2, name: 'ศรยักษ์ลงทัณฑ์จากสวรรค์', desc: 'ยิงเบิกฟ้าเรียกศรเทพขนาดมหึมาปักกลางวงศัตรู' },
+      { slot: 3, name: 'ทริปเปิลศรหมุน 360°', desc: 'ยิงนำ 1 ดอก หมุนตัว 360° และกระโดดถอยยิงปิดฉาก' },
+      { slot: 4, name: 'กรงสายฟ้าลงทัณฑ์', desc: 'กางวงเวทบนฟ้าและพื้นดินกักขังศัตรูในกรงสายฟ้าแล้วบีบอัด' },
+    ],
+  },
+};
+
+const TIER_BADGE_TEXT: Record<ArmorSetTier, string> = {
+  starter: 'Lv.1+',
+  kings1: 'Lv.20+',
+  kings2: 'Lv.35+',
+};
+
+const LEVEL_MILESTONES: ReadonlyArray<{
+  level: number;
+  title: string;
+  detail: string;
+}> = [
+  { level: 1, title: 'เริ่มต้นเส้นทางอัศวิน', detail: 'ปลดล็อก Starter Set และสกิลดาบโล่/ธนูพื้นฐาน' },
+  { level: 5, title: 'ยศอัศวินผู้กล้า', detail: 'รับรองขั้นที่ 2 และล่ามอนสเตอร์ป่าได้คล่องตัว' },
+  { level: 14, title: 'ราชองครักษ์ศักดิ์สิทธิ์', detail: 'ยศขั้นที่ 3 พร้อมรับมือบอสต้นไม้ปีศาจ Lv.15' },
+  { level: 20, title: 'ปลดล็อก Set Kings I', detail: '+220 HP · ATK x1.24 · +24 DEF · +6% Crit' },
+  { level: 25, title: 'จอมทัพแห่งแสง', detail: 'ยศขั้นที่ 4 สำหรับสมรภูมิดินแดนกระดูก' },
+  { level: 35, title: 'ปลดล็อก Set Kings II', detail: '+560 HP · ATK x1.48 · +48 DEF · +12% Crit' },
+  { level: 40, title: 'ราชาอัศวินเซราฟิม', detail: 'ยศขั้นสูงสุดแห่ง Aether Knight Realm' },
+  { level: 50, title: 'ระดับสูงสุด (MAX Lv.50)', detail: 'พลังรบเต็มพิกัดพร้อมพิชิตยักษ์ปีศาจ Lv.50' },
+];
+
+export interface CharacterInfoModalProps {
+  playerName?: string;
+  playerLevel: number;
+  playerHp: number;
+  playerMaxHp: number;
+  playerExp: number;
+  playerExpToNext: number;
+  playerAtk: number;
+  playerDef: number;
+  weaponMode: WeaponMode;
+  armorEquipped: boolean;
+  equippedSet: ArmorSetTier;
+  equippedGear: EquippedGearMap;
+  isDivine: boolean;
+  skillKit: SkillKitId;
+  monstersSlain: number;
+  bossesSlain: number;
+  manaHits: number;
+  highestDamage: number;
+  currentMapName: string;
+  coords: { x: number; z: number };
+  inventory: InventoryState;
+  onClose: () => void;
+  onOpenBag: () => void;
+}
+
+export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
+  ({
+    playerName,
+    playerLevel,
+    playerHp,
+    playerMaxHp,
+    playerExp,
+    playerExpToNext,
+    playerAtk,
+    playerDef,
+    weaponMode,
+    armorEquipped,
+    equippedSet,
+    equippedGear,
+    isDivine,
+    skillKit,
+    monstersSlain,
+    bossesSlain,
+    manaHits,
+    highestDamage,
+    currentMapName,
+    coords,
+    inventory,
+    onClose,
+    onOpenBag,
+  }) => {
+    const [tab, setTab] = useState<CharacterInfoTab>('overview');
+
+    useEffect(() => {
+      const handleKey = (e: KeyboardEvent) => {
+        if (e.code === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          onClose();
+        }
+      };
+      window.addEventListener('keydown', handleKey, true);
+      return () => window.removeEventListener('keydown', handleKey, true);
+    }, [onClose]);
+
+    const displayName = (playerName ?? '').trim() || 'อัศวินแห่งเอเธอร์';
+    const rank = computeKnightRank(playerLevel, bossesSlain, monstersSlain);
+    const activeSetDef = ARMOR_SET_DEFS[equippedSet];
+    const kitDetails = SKILL_KIT_DETAILS[skillKit];
+    const isMaxLevel = playerLevel >= MAX_PLAYER_LEVEL;
+
+    const statBreakdown = useMemo(() => {
+      const bareGear: EquippedGearMap = {
+        helm: 'none',
+        armor: 'none',
+        arms: 'none',
+        boots: 'none',
+        ring: 'none',
+        neck: 'none',
+        sword: 'starter',
+        bow: 'starter',
+      };
+      const baseNormal = computePlayerStats(playerLevel, playerExp, false, false, weaponMode, 'starter', bareGear);
+      const current = computePlayerStats(
+        playerLevel,
+        playerExp,
+        armorEquipped,
+        isDivine,
+        weaponMode,
+        equippedSet,
+        equippedGear,
+      );
+      const divinePreview = computePlayerStats(
+        playerLevel,
+        playerExp,
+        armorEquipped,
+        true,
+        weaponMode,
+        equippedSet,
+        equippedGear,
+      );
+      const nextLv = isMaxLevel
+        ? current
+        : computePlayerStats(
+            playerLevel + 1,
+            0,
+            armorEquipped,
+            isDivine,
+            weaponMode,
+            equippedSet,
+            equippedGear,
+          );
+
+      return {
+        baseNormal,
+        current,
+        divinePreview,
+        nextLv,
+        bonusHp: Math.max(0, current.maxHp - baseNormal.maxHp),
+        bonusAtk: Math.max(0, current.atk - baseNormal.atk),
+        bonusDef: Math.max(0, current.def - baseNormal.def),
+        bonusCritPct: Math.max(0, (current.critChance - baseNormal.critChance) * 100),
+      };
+    }, [playerLevel, playerExp, armorEquipped, isDivine, weaponMode, equippedSet, equippedGear, isMaxLevel]);
+
+    const expBreakdown = useMemo(() => {
+      const safeToNext = Math.max(1, playerExpToNext);
+      const pct = isMaxLevel ? 100 : Math.min(100, Math.max(0, (playerExp / safeToNext) * 100));
+      const remaining = isMaxLevel ? 0 : Math.max(0, safeToNext - playerExp);
+
+      let earnedPriorLevels = 0;
+      for (let lv = 1; lv < Math.min(playerLevel, MAX_PLAYER_LEVEL); lv++) {
+        earnedPriorLevels += getXpRequiredForLevel(lv);
+      }
+      const cumulativeEarned = earnedPriorLevels + (isMaxLevel ? 0 : playerExp);
+
+      let totalToMax = 0;
+      for (let lv = 1; lv < MAX_PLAYER_LEVEL; lv++) {
+        totalToMax += getXpRequiredForLevel(lv);
+      }
+      const maxProgressPct = totalToMax > 0 ? Math.min(100, (cumulativeEarned / totalToMax) * 100) : 100;
+      const nextLevelReq = isMaxLevel ? 0 : getXpRequiredForLevel(playerLevel + 1);
+
+      return {
+        pct,
+        remaining,
+        cumulativeEarned,
+        totalToMax,
+        maxProgressPct,
+        nextLevelReq,
+      };
+    }, [playerLevel, playerExp, playerExpToNext, isMaxLevel]);
+
+    const sortedMonsters = useMemo(
+      () => Object.values(MONSTER_TIER_STATS).sort((a, b) => a.level - b.level),
+      [],
+    );
+
+    const equippedPieceCount = useMemo(
+      () => GEAR_PIECE_ORDER.filter((slot) => equippedGear[slot] !== 'none').length,
+      [equippedGear],
+    );
+
+    const hpPct = playerMaxHp > 0 ? Math.min(100, Math.max(0, (playerHp / playerMaxHp) * 100)) : 0;
+
+    return (
+      <div
+        className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-2.5 sm:p-4"
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          if (e.target === e.currentTarget) onClose();
+        }}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="character-info-heading"
+      >
+        <div className="w-[min(95vw,700px)] max-h-[92dvh]" onPointerDown={(e) => e.stopPropagation()}>
+          <OrnateModalFrame
+            title="ข้อมูลตัวละคร"
+            headingId="character-info-heading"
+            onClose={onClose}
+            bodyClassName="max-h-[70dvh] overflow-y-auto"
+          >
+            <div className="space-y-3 px-1.5 py-1.5 text-xs text-amber-100">
+              {/* Top Character Identity Summary */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-stone-950/85 px-3 py-2">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <KnightCrestIcon className="h-9 w-8 shrink-0" divine={isDivine} />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-baseline gap-2">
+                      <span className="font-display truncate text-sm font-extrabold text-amber-200">
+                        {displayName}
+                      </span>
+                      <span className="text-[11px] font-bold text-sky-300 tabular-nums">
+                        Lv.{playerLevel}/{MAX_PLAYER_LEVEL}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-amber-100/80">
+                      <span className="font-bold" style={{ color: rank.badgeColor }}>
+                        {rank.title}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{isDivine ? 'ร่างเซราฟิม (Divine)' : 'ร่างอัศวินปกติ'}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{weaponMode === 'bow' ? 'ธนู' : 'ดาบและโล่'}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenBag();
+                  }}
+                  className="knight-btn inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-amber-400/60 bg-stone-900 px-2.5 py-1.5 text-[11px] font-extrabold text-amber-200 hover:brightness-115"
+                >
+                  <img src="/ui/menu-bag.webp" alt="" className="h-4 w-4 object-contain" draggable={false} />
+                  <span>จัดอุปกรณ์ / กระเป๋า</span>
+                </button>
+              </div>
+
+              {/* Section Navigation Tabs */}
+              <div className="grid grid-cols-3 gap-1.5 rounded-lg border border-amber-500/25 bg-stone-950/80 p-1">
+                <button
+                  type="button"
+                  onClick={() => setTab('overview')}
+                  className={`knight-btn inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1.5 text-[11px] font-extrabold transition-all ${
+                    tab === 'overview'
+                      ? 'border border-amber-300/80 bg-amber-900/60 text-amber-100'
+                      : 'border border-transparent bg-stone-900/65 text-amber-200/75 hover:text-amber-100'
+                  }`}
+                >
+                  <Award className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>ข้อมูลตัวละคร</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('stats')}
+                  className={`knight-btn inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1.5 text-[11px] font-extrabold transition-all ${
+                    tab === 'stats'
+                      ? 'border border-amber-300/80 bg-amber-900/60 text-amber-100'
+                      : 'border border-transparent bg-stone-900/65 text-amber-200/75 hover:text-amber-100'
+                  }`}
+                >
+                  <Swords className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>ความสามารถ</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('exp')}
+                  className={`knight-btn inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1.5 text-[11px] font-extrabold transition-all ${
+                    tab === 'exp'
+                      ? 'border border-amber-300/80 bg-amber-900/60 text-amber-100'
+                      : 'border border-transparent bg-stone-900/65 text-amber-200/75 hover:text-amber-100'
+                  }`}
+                >
+                  <TrendingUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>ค่าประสบการณ์</span>
+                </button>
+              </div>
+
+              {/* TAB 1: ข้อมูลตัวละคร (General Character Info, Gear & Records) */}
+              {tab === 'overview' && (
+                <div className="space-y-3">
+                  {/* Location, Stance & Honor */}
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <div className="space-y-1.5 rounded-lg border border-amber-500/25 bg-stone-950/75 p-2.5">
+                      <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-amber-200">
+                        <MapPin className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+                        <span>ตำแหน่งและสถานะปัจจุบัน</span>
+                      </div>
+                      <div className="space-y-1 text-[11px] tabular-nums">
+                        <div className="flex justify-between gap-2 border-b border-amber-500/10 pb-1">
+                          <span className="text-amber-200/70">แผนที่ปัจจุบัน</span>
+                          <span className="font-bold text-amber-100">{currentMapName}</span>
+                        </div>
+                        <div className="flex justify-between gap-2 border-b border-amber-500/10 pb-1">
+                          <span className="text-amber-200/70">พิกัดในโลก (X, Z)</span>
+                          <span className="font-mono font-bold text-sky-200">
+                            {coords.x.toFixed(1)}, {coords.z.toFixed(1)}
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-2 border-b border-amber-500/10 pb-1">
+                          <span className="text-amber-200/70">อาวุธหลัก</span>
+                          <span className="inline-flex items-center gap-1 font-bold text-amber-100">
+                            {weaponMode === 'bow' ? (
+                              <BowIcon className="h-3.5 w-3.5 text-sky-300" />
+                            ) : (
+                              <Swords className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+                            )}
+                            <span>{weaponMode === 'bow' ? 'ธนู' : 'ดาบและโล่'}</span>
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <span className="text-amber-200/70">โหมดเกราะ</span>
+                          <span className="font-bold text-amber-100">
+                            {armorEquipped ? `สวมใส่ (${activeSetDef.shortName})` : 'ไม่แสดงเกราะ 3D'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5 rounded-lg border border-amber-500/25 bg-stone-950/75 p-2.5">
+                      <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-amber-200">
+                        <Compass className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+                        <span>เกียรติประวัติและทรัพยากร</span>
+                      </div>
+                      <div className="space-y-1 text-[11px] tabular-nums">
+                        <div className="flex justify-between gap-2 border-b border-amber-500/10 pb-1">
+                          <span className="text-amber-200/70">ยศขั้นปัจจุบัน</span>
+                          <span className="font-extrabold" style={{ color: rank.badgeColor }}>
+                            ขั้น {rank.tier}/5 · {rank.title}
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-2 border-b border-amber-500/10 pb-1">
+                          <span className="text-amber-200/70">เป้าหมายเลื่อนยศ</span>
+                          <span className="max-w-[60%] text-right font-semibold text-amber-100/90">
+                            {rank.nextGoal}
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-2 border-b border-amber-500/10 pb-1">
+                          <span className="text-amber-200/70">ทองคำในกระเป๋า</span>
+                          <span className="font-extrabold text-amber-300">
+                            {inventory.gold.toLocaleString()} Gold
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <span className="text-amber-200/70">ยาฟื้นฟู / ยาเซราฟิม</span>
+                          <span className="font-bold text-emerald-200">
+                            {inventory.hpPotions} ขวด / {inventory.divineElixirs} ขวด
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Equipped 8 Gear Pieces */}
+                  <div className="rounded-lg border border-amber-500/25 bg-stone-950/75 p-2.5">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-[11px] font-extrabold text-amber-200">
+                        <Shield className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+                        <span>อุปกรณ์สวมใส่ 8 ช่อง</span>
+                      </span>
+                      <span className="text-[11px] font-bold text-amber-200/75 tabular-nums">
+                        สวมใส่แล้ว {equippedPieceCount}/8 ช่อง
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                      {GEAR_PIECE_ORDER.map((slot) => {
+                        const tier = equippedGear[slot];
+                        const isEquipped = tier !== 'none';
+                        return (
+                          <div
+                            key={slot}
+                            className={`flex items-center gap-2 rounded-md border px-2 py-1.5 ${
+                              isEquipped
+                                ? 'border-amber-400/35 bg-stone-900/85'
+                                : 'border-stone-700/60 bg-stone-950/60 opacity-75'
+                            }`}
+                          >
+                            <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded border border-amber-500/30 bg-stone-950">
+                              {isEquipped ? (
+                                <img
+                                  src={getSetPieceIconPath(tier, slot)}
+                                  alt={PIECE_SLOT_LABEL_TH[slot]}
+                                  className="h-full w-full object-contain"
+                                  draggable={false}
+                                />
+                              ) : (
+                                <span className="text-[9px] font-bold text-stone-500">ว่าง</span>
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="truncate text-[10px] font-extrabold text-amber-200">
+                                {PIECE_SLOT_LABEL_TH[slot]}
+                              </div>
+                              <div className="truncate text-[10px] text-amber-100/80">
+                                {isEquipped ? SET_PIECE_NAMES_TH[tier][slot] : 'ไม่ได้สวมใส่'}
+                              </div>
+                              {isEquipped && (
+                                <div className="text-[9px] font-bold text-sky-300">
+                                  {ARMOR_SET_DEFS[tier].shortName} · {TIER_BADGE_TEXT[tier]}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Lifetime Combat Records */}
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    <div className="rounded-lg border border-amber-500/25 bg-stone-950/75 px-2.5 py-2 text-center">
+                      <div className="text-[10px] font-bold text-amber-200/75">มอนสเตอร์ที่กำจัด</div>
+                      <div className="font-display mt-0.5 text-base font-extrabold text-amber-200 tabular-nums">
+                        {monstersSlain.toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-amber-500/25 bg-stone-950/75 px-2.5 py-2 text-center">
+                      <div className="text-[10px] font-bold text-amber-200/75">บอสที่พิชิต</div>
+                      <div className="font-display mt-0.5 text-base font-extrabold text-rose-300 tabular-nums">
+                        {bossesSlain.toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-amber-500/25 bg-stone-950/75 px-2.5 py-2 text-center">
+                      <div className="text-[10px] font-bold text-amber-200/75">คริสตัลมานาที่ทำลาย</div>
+                      <div className="font-display mt-0.5 text-base font-extrabold text-sky-300 tabular-nums">
+                        {manaHits.toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-amber-500/25 bg-stone-950/75 px-2.5 py-2 text-center">
+                      <div className="text-[10px] font-bold text-amber-200/75">ดาเมจสูงสุดที่ทำได้</div>
+                      <div className="font-display mt-0.5 text-base font-extrabold text-orange-300 tabular-nums">
+                        {highestDamage.toLocaleString()}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 2: ความสามารถ (Detailed Capabilities & Stat Breakdown) */}
+              {tab === 'stats' && (
+                <div className="space-y-3">
+                  {/* Live HP Gauge */}
+                  <div className="rounded-lg border border-amber-500/25 bg-stone-950/80 p-2.5">
+                    <div className="mb-1 flex items-center justify-between text-[11px] font-extrabold tabular-nums">
+                      <span className="text-emerald-200">พลังชีวิตปัจจุบัน (HP)</span>
+                      <span className="text-amber-100">
+                        {Math.round(playerHp).toLocaleString()} / {Math.round(playerMaxHp).toLocaleString()} (
+                        {hpPct.toFixed(0)}%)
+                      </span>
+                    </div>
+                    <div className="h-2.5 w-full overflow-hidden rounded-full border border-emerald-400/35 bg-stone-900">
+                      <div
+                        className="h-full bg-gradient-to-r from-emerald-600 to-emerald-400 transition-all duration-200"
+                        style={{ width: `${hpPct}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Detailed Combat Stat Table */}
+                  <div className="rounded-lg border border-amber-500/25 bg-stone-950/80 p-2.5">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-[11px] font-extrabold text-amber-200">
+                        <Flame className="h-3.5 w-3.5 text-orange-300" aria-hidden="true" />
+                        <span>รายละเอียดค่าสถานะรบ</span>
+                      </span>
+                      <span className="text-[10px] font-bold text-amber-200/75">
+                        {isMaxLevel ? 'ระดับสูงสุดแล้ว' : `เทียบ Lv.${playerLevel + 1}`}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1.5 text-[11px] tabular-nums">
+                      <div className="grid grid-cols-12 items-center gap-1 border-b border-amber-500/20 pb-1 text-[10px] font-bold text-amber-200/75">
+                        <span className="col-span-4">ค่าความสามารถ</span>
+                        <span className="col-span-3 text-right">รวมปัจจุบัน</span>
+                        <span className="col-span-3 text-right">พื้นฐาน + โบนัส</span>
+                        <span className="col-span-2 text-right">Lv ถัดไป</span>
+                      </div>
+
+                      <div className="grid grid-cols-12 items-center gap-1 border-b border-amber-500/10 py-1">
+                        <span className="col-span-4 font-bold text-emerald-200">HP สูงสุด</span>
+                        <span className="col-span-3 text-right font-extrabold text-amber-100">
+                          {statBreakdown.current.maxHp.toLocaleString()}
+                        </span>
+                        <span className="col-span-3 text-right text-[10px] text-emerald-300/90">
+                          {statBreakdown.baseNormal.maxHp.toLocaleString()} + {statBreakdown.bonusHp.toLocaleString()}
+                        </span>
+                        <span className="col-span-2 text-right text-[10px] font-bold text-sky-300">
+                          {isMaxLevel
+                            ? 'MAX'
+                            : `+${Math.max(0, statBreakdown.nextLv.maxHp - statBreakdown.current.maxHp)}`}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-12 items-center gap-1 border-b border-amber-500/10 py-1">
+                        <span className="col-span-4 font-bold text-rose-200">พลังโจมตี (ATK)</span>
+                        <span className="col-span-3 text-right font-extrabold text-amber-100">
+                          {playerAtk.toLocaleString()}
+                        </span>
+                        <span className="col-span-3 text-right text-[10px] text-rose-300/90">
+                          {statBreakdown.baseNormal.atk.toLocaleString()} + {statBreakdown.bonusAtk.toLocaleString()}
+                        </span>
+                        <span className="col-span-2 text-right text-[10px] font-bold text-sky-300">
+                          {isMaxLevel
+                            ? 'MAX'
+                            : `+${Math.max(0, statBreakdown.nextLv.atk - statBreakdown.current.atk)}`}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-12 items-center gap-1 border-b border-amber-500/10 py-1">
+                        <span className="col-span-4 font-bold text-sky-200">พลังป้องกัน (DEF)</span>
+                        <span className="col-span-3 text-right font-extrabold text-amber-100">
+                          {playerDef.toLocaleString()}
+                        </span>
+                        <span className="col-span-3 text-right text-[10px] text-sky-300/90">
+                          {statBreakdown.baseNormal.def.toLocaleString()} + {statBreakdown.bonusDef.toLocaleString()}
+                        </span>
+                        <span className="col-span-2 text-right text-[10px] font-bold text-sky-300">
+                          {isMaxLevel
+                            ? 'MAX'
+                            : `+${Math.max(0, statBreakdown.nextLv.def - statBreakdown.current.def)}`}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-12 items-center gap-1 border-b border-amber-500/10 py-1">
+                        <span className="col-span-4 font-bold text-amber-200">อัตราคริติคอล</span>
+                        <span className="col-span-3 text-right font-extrabold text-amber-200">
+                          {(statBreakdown.current.critChance * 100).toFixed(1)}%
+                        </span>
+                        <span className="col-span-3 text-right text-[10px] text-amber-200/85">
+                          {(statBreakdown.baseNormal.critChance * 100).toFixed(1)}% +{' '}
+                          {statBreakdown.bonusCritPct.toFixed(1)}%
+                        </span>
+                        <span className="col-span-2 text-right text-[10px] font-bold text-sky-300">
+                          {isMaxLevel ? 'MAX' : '+0.7%'}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-12 items-center gap-1 pt-1">
+                        <span className="col-span-4 font-bold text-orange-200">ความแรงคริติคอล</span>
+                        <span className="col-span-3 text-right font-extrabold text-orange-200">
+                          {Math.round(statBreakdown.current.critMultiplier * 100)}% (x
+                          {statBreakdown.current.critMultiplier.toFixed(2)})
+                        </span>
+                        <span className="col-span-5 text-right text-[10px] text-amber-100/75">
+                          {isDivine ? 'โบนัสเซราฟิมทำงานอยู่' : `กด R แปลงร่างเป็น x1.78 (${statBreakdown.divinePreview.atk} ATK)`}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Active Skill Kit Details */}
+                  <div className="rounded-lg border border-sky-400/25 bg-stone-950/80 p-2.5">
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-[11px] font-extrabold text-sky-200">
+                        <Sparkles className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
+                        <span>ชุดสกิลที่ใช้งาน: {kitDetails.label}</span>
+                      </span>
+                      <span className="text-[10px] font-bold text-amber-200/80">
+                        โบนัสอาวุธ: {weaponMode === 'bow' ? 'ธนู (+5% ATK / ยิงไกล)' : 'ดาบโล่ (+9% ATK / ระยะประชิด)'}
+                      </span>
+                    </div>
+                    <div className="grid gap-1.5 sm:grid-cols-2">
+                      {kitDetails.skills.map((sk) => (
+                        <div
+                          key={sk.slot}
+                          className="flex items-start gap-2 rounded-md border border-amber-500/20 bg-stone-900/75 p-1.5"
+                        >
+                          <img
+                            src={`/ui/skills/${skillKit}_${sk.slot}.webp`}
+                            alt={sk.name}
+                            className="h-9 w-9 shrink-0 rounded border border-amber-400/45 object-cover"
+                            draggable={false}
+                          />
+                          <div className="min-w-0">
+                            <div className="truncate text-[11px] font-extrabold text-amber-200">
+                              {sk.slot}. {sk.name}
+                            </div>
+                            <div className="mt-0.5 text-[10px] leading-snug text-amber-100/75">{sk.desc}</div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 3: ค่าประสบการณ์ (Detailed EXP Progress, Milestones & Monster EXP Yield) */}
+              {tab === 'exp' && (
+                <div className="space-y-3">
+                  {/* Detailed EXP Progress */}
+                  <div className="rounded-lg border border-sky-400/35 bg-stone-950/85 p-3">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <div>
+                        <span className="font-display text-sm font-extrabold text-sky-200 tabular-nums">
+                          ระดับปัจจุบัน Lv.{playerLevel}
+                        </span>
+                        <span className="ml-2 text-[11px] text-amber-200/80">
+                          {isMaxLevel ? 'ระดับสูงสุดแล้ว' : `เป้าหมายถัดไป Lv.${playerLevel + 1}`}
+                        </span>
+                      </div>
+                      <span className="font-display text-sm font-extrabold text-amber-200 tabular-nums">
+                        {expBreakdown.pct.toFixed(1)}%
+                      </span>
+                    </div>
+
+                    <div className="mt-2 h-3 w-full overflow-hidden rounded-full border border-sky-400/45 bg-stone-900">
+                      <div
+                        className="h-full bg-gradient-to-r from-sky-500 via-cyan-400 to-amber-300 transition-all duration-300"
+                        style={{ width: `${expBreakdown.pct}%` }}
+                      />
+                    </div>
+
+                    <div className="mt-2.5 grid grid-cols-2 gap-2 text-[11px] tabular-nums sm:grid-cols-4">
+                      <div className="rounded border border-amber-500/20 bg-stone-900/70 px-2 py-1.5">
+                        <div className="text-[10px] text-amber-200/70">EXP ในระดับนี้</div>
+                        <div className="font-extrabold text-sky-200">
+                          {isMaxLevel ? 'MAX' : `${playerExp.toLocaleString()} / ${playerExpToNext.toLocaleString()}`}
+                        </div>
+                      </div>
+                      <div className="rounded border border-amber-500/20 bg-stone-900/70 px-2 py-1.5">
+                        <div className="text-[10px] text-amber-200/70">ขาดอีกเพื่ออัปเลเวล</div>
+                        <div className="font-extrabold text-amber-200">
+                          {isMaxLevel ? '0 EXP' : `${expBreakdown.remaining.toLocaleString()} EXP`}
+                        </div>
+                      </div>
+                      <div className="rounded border border-amber-500/20 bg-stone-900/70 px-2 py-1.5">
+                        <div className="text-[10px] text-amber-200/70">EXP สะสมทั้งหมด</div>
+                        <div className="font-extrabold text-emerald-200">
+                          {expBreakdown.cumulativeEarned.toLocaleString()}
+                        </div>
+                      </div>
+                      <div className="rounded border border-amber-500/20 bg-stone-900/70 px-2 py-1.5">
+                        <div className="text-[10px] text-amber-200/70">ความคืบหน้าสู่ Lv.50</div>
+                        <div className="font-extrabold text-amber-100">
+                          {expBreakdown.maxProgressPct.toFixed(1)}%
+                        </div>
+                      </div>
+                    </div>
+
+                    {!isMaxLevel && (
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-amber-500/15 pt-2 text-[10px] text-amber-100/80 tabular-nums">
+                        <span>
+                          EXP ที่ต้องใช้ใน Lv.{playerLevel + 1}:{' '}
+                          <strong className="text-sky-200">{expBreakdown.nextLevelReq.toLocaleString()} EXP</strong>
+                        </span>
+                        <span>
+                          รวม EXP ทั้งหมดสู่ Lv.50:{' '}
+                          <strong className="text-amber-200">{expBreakdown.totalToMax.toLocaleString()} EXP</strong>
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Level Milestones */}
+                  <div className="rounded-lg border border-amber-500/25 bg-stone-950/75 p-2.5">
+                    <div className="mb-2 text-[11px] font-extrabold text-amber-200">
+                      เส้นทางระดับและรางวัลปลดล็อก (Lv.1 – Lv.{MAX_PLAYER_LEVEL})
+                    </div>
+                    <div className="grid gap-1.5 sm:grid-cols-2">
+                      {LEVEL_MILESTONES.map((ms) => {
+                        const reached = playerLevel >= ms.level;
+                        return (
+                          <div
+                            key={ms.level}
+                            className={`flex items-start justify-between gap-2 rounded border px-2 py-1.5 text-[10px] ${
+                              reached
+                                ? 'border-emerald-400/40 bg-emerald-950/30 text-emerald-100'
+                                : 'border-amber-500/20 bg-stone-900/60 text-amber-100/75'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="font-extrabold">
+                                Lv.{ms.level} · {ms.title}
+                              </div>
+                              <div className="mt-0.5 text-[10px] opacity-85">{ms.detail}</div>
+                            </div>
+                            <span
+                              className={`shrink-0 font-bold tabular-nums ${
+                                reached ? 'text-emerald-300' : 'text-amber-300/70'
+                              }`}
+                            >
+                              {reached ? 'ปลดล็อกแล้ว' : `อีก ${ms.level - playerLevel} Lv`}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Monster EXP Reference */}
+                  <div className="rounded-lg border border-amber-500/25 bg-stone-950/75 p-2.5">
+                    <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-extrabold text-amber-200">ตาราง EXP จากมอนสเตอร์และบอส</span>
+                      <span className="text-[10px] text-amber-200/75">
+                        ขวด EXP: {inventory.expPotions} ขวด (+180) · ผลึกเวท: {inventory.manaShards} ชิ้น (+60)
+                      </span>
+                    </div>
+                    <div className="grid gap-1 sm:grid-cols-2">
+                      {sortedMonsters.map((m) => {
+                        const killsNeeded = isMaxLevel
+                          ? 0
+                          : Math.max(1, Math.ceil(expBreakdown.remaining / Math.max(1, m.xpReward)));
+                        return (
+                          <div
+                            key={m.kind}
+                            className="flex items-center justify-between gap-2 rounded border border-amber-500/15 bg-stone-900/65 px-2 py-1 text-[10px] tabular-nums"
+                          >
+                            <span className="truncate font-bold text-amber-100">
+                              Lv.{m.level} {m.name}
+                              {m.isBoss ? ' (บอส)' : ''}
+                            </span>
+                            <span className="shrink-0 font-extrabold text-sky-300">
+                              +{m.xpReward.toLocaleString()} EXP
+                              {!isMaxLevel && (
+                                <span className="ml-1 font-normal text-amber-200/70">({killsNeeded} ตัว)</span>
+                              )}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </OrnateModalFrame>
+        </div>
+      </div>
+    );
+  },
+);

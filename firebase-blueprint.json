@@ -1,0 +1,280 @@
+{
+  "entities": {
+    "WorldMap": {
+      "title": "WorldMap",
+      "description": "Preloadable 3D realm map geometry, biome, portals, guards, landmarks, spawn coordinates, crystals, trees, and rocks stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "mapId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "biome": {
+          "type": "string",
+          "enum": ["village", "heaven_forest", "demon_cave", "ghost_wasteland"],
+          "maxLength": 32
+        },
+        "version": {
+          "type": "number"
+        },
+        "playableRadius": {
+          "type": "number"
+        },
+        "terrainSize": {
+          "type": "number"
+        },
+        "playerSpawn": {
+          "type": "object"
+        },
+        "bossSpawn": {
+          "type": "object"
+        },
+        "shrineCenter": {
+          "type": "object"
+        },
+        "castlePos": {
+          "type": "object"
+        },
+        "portals": {
+          "type": "array"
+        },
+        "guardSpawns": {
+          "type": "array"
+        },
+        "landmarks": {
+          "type": "array"
+        },
+        "monsterSpawns": {
+          "type": "array"
+        },
+        "crystalCoords": {
+          "type": "array"
+        },
+        "treeCoords": {
+          "type": "array"
+        },
+        "rockCoords": {
+          "type": "array"
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "mapId",
+        "name",
+        "biome",
+        "version",
+        "playableRadius",
+        "terrainSize",
+        "playerSpawn",
+        "bossSpawn",
+        "shrineCenter",
+        "castlePos",
+        "portals",
+        "guardSpawns",
+        "landmarks",
+        "monsterSpawns",
+        "crystalCoords",
+        "treeCoords",
+        "rockCoords",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "PlayerSave": {
+      "title": "PlayerSave",
+      "description": "Authenticated player level and combat statistics synced in real time without PII.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "level": {
+          "type": "number"
+        },
+        "exp": {
+          "type": "number"
+        },
+        "monstersSlain": {
+          "type": "number"
+        },
+        "bossesSlain": {
+          "type": "number"
+        },
+        "manaHits": {
+          "type": "number"
+        },
+        "highestDamage": {
+          "type": "number"
+        },
+        "gold": {
+          "type": "number"
+        },
+        "hpPotions": {
+          "type": "number"
+        },
+        "expPotions": {
+          "type": "number"
+        },
+        "divineElixirs": {
+          "type": "number"
+        },
+        "manaShards": {
+          "type": "number"
+        },
+        "ancientKeys": {
+          "type": "number"
+        },
+        "magicScrolls": {
+          "type": "number"
+        },
+        "beastTrophies": {
+          "type": "number"
+        },
+        "bossCores": {
+          "type": "number"
+        },
+        "starterSets": {
+          "type": "number"
+        },
+        "kings1Sets": {
+          "type": "number"
+        },
+        "kings2Sets": {
+          "type": "number"
+        },
+        "pieceCounts": {
+          "type": "object"
+        },
+        "equippedSet": {
+          "type": "string",
+          "enum": ["starter", "kings1", "kings2"],
+          "maxLength": 16
+        },
+        "equippedGear": {
+          "type": "object"
+        },
+        "armorEquipped": {
+          "type": "boolean"
+        },
+        "weaponMode": {
+          "type": "string",
+          "enum": ["sword", "bow"],
+          "maxLength": 16
+        },
+        "isTransformed": {
+          "type": "boolean"
+        },
+        "preferences": {
+          "type": "object"
+        },
+        "lastMapId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lastPosX": {
+          "type": "number"
+        },
+        "lastPosZ": {
+          "type": "number"
+        },
+        "lastYaw": {
+          "type": "number"
+        },
+        "playerHp": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "level",
+        "exp",
+        "monstersSlain",
+        "bossesSlain",
+        "manaHits",
+        "highestDamage",
+        "gold",
+        "hpPotions",
+        "expPotions",
+        "divineElixirs",
+        "manaShards",
+        "ancientKeys",
+        "magicScrolls",
+        "beastTrophies",
+        "bossCores",
+        "starterSets",
+        "kings1Sets",
+        "kings2Sets",
+        "pieceCounts",
+        "equippedSet",
+        "equippedGear",
+        "armorEquipped",
+        "weaponMode",
+        "isTransformed",
+        "preferences",
+        "lastMapId",
+        "lastPosX",
+        "lastPosZ",
+        "lastYaw",
+        "playerHp",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Trusted map administrator registry.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "maxLength": 32
+        }
+      },
+      "required": ["uid", "role"]
+    }
+  },
+  "firestore": {
+    "/worldMaps/{mapId}": {
+      "schema": { "$ref": "#/entities/WorldMap" },
+      "description": "Publicly readable 3D map definitions synced in real time; admin-only writes for publishing or updating map layouts."
+    },
+    "/playerSaves/{userId}": {
+      "schema": { "$ref": "#/entities/PlayerSave" },
+      "description": "Per-player real-time combat progression and statistics owned by the authenticated user."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin role lookup records."
+    }
+  }
+}

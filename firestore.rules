@@ -1,0 +1,262 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'lifeslow34@gmail.com' ||
+        request.auth.token.email == 'aomhaha502022@gmail.com' ||
+        request.auth.token.email == 'ghostm.slowlife4@gmail.com' ||
+        request.auth.token.email == 'sova2519@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidVec2(v) {
+      return v is map && v.keys().hasAll(['x', 'z']) && v.keys().hasOnly(['x', 'z']) && v.x is number && v.z is number;
+    }
+
+    function isValidPlayerSpawn(v) {
+      return v is map && v.keys().hasAll(['x', 'z', 'yaw']) && v.keys().hasOnly(['x', 'z', 'yaw'])
+        && v.x is number && v.z is number && v.yaw is number;
+    }
+
+    function isValidBossSpawn(v) {
+      return v is map && v.keys().hasAll(['x', 'z', 'name', 'level']) && v.keys().hasOnly(['x', 'z', 'name', 'level'])
+        && v.x is number && v.z is number
+        && v.name is string && v.name.size() >= 1 && v.name.size() <= 64
+        && v.level is number && v.level >= 0 && v.level <= 50;
+    }
+
+    function isValidCastlePos(v) {
+      return v is map && v.keys().hasAll(['x', 'y', 'z']) && v.keys().hasOnly(['x', 'y', 'z'])
+        && v.x is number && v.y is number && v.z is number;
+    }
+
+    function isValidBiome(b) {
+      return b is string && b.size() >= 1 && b.size() <= 32
+        && b in ['village', 'heaven_forest', 'demon_cave', 'ghost_wasteland'];
+    }
+
+    function isValidWorldMap(data) {
+      return data.keys().hasAll([
+        'mapId', 'name', 'biome', 'version', 'playableRadius', 'terrainSize',
+        'playerSpawn', 'bossSpawn', 'shrineCenter', 'castlePos',
+        'portals', 'guardSpawns', 'landmarks',
+        'monsterSpawns', 'crystalCoords', 'treeCoords', 'rockCoords',
+        'updatedBy', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'mapId', 'name', 'biome', 'version', 'playableRadius', 'terrainSize',
+        'playerSpawn', 'bossSpawn', 'shrineCenter', 'castlePos',
+        'portals', 'guardSpawns', 'landmarks',
+        'monsterSpawns', 'crystalCoords', 'treeCoords', 'rockCoords',
+        'updatedBy', 'updatedAt'
+      ])
+      && isValidId(data.mapId) && data.mapId.size() <= 64
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+      && isValidBiome(data.biome)
+      && data.version is number && data.version >= 1 && data.version <= 10000
+      && data.playableRadius is number && data.playableRadius >= 20 && data.playableRadius <= 500
+      && data.terrainSize is number && data.terrainSize >= 60 && data.terrainSize <= 2000
+      && isValidPlayerSpawn(data.playerSpawn)
+      && isValidBossSpawn(data.bossSpawn)
+      && isValidVec2(data.shrineCenter)
+      && isValidCastlePos(data.castlePos)
+      && data.portals is list && data.portals.size() <= 8 && (data.portals.size() == 0 || data.portals[0] is map)
+      && data.guardSpawns is list && data.guardSpawns.size() <= 16 && (data.guardSpawns.size() == 0 || data.guardSpawns[0] is map)
+      && data.landmarks is list && data.landmarks.size() <= 24 && (data.landmarks.size() == 0 || data.landmarks[0] is map)
+      && data.monsterSpawns is list && data.monsterSpawns.size() <= 24 && (data.monsterSpawns.size() == 0 || data.monsterSpawns[0] is map)
+      && data.crystalCoords is list && data.crystalCoords.size() <= 24 && (data.crystalCoords.size() == 0 || data.crystalCoords[0] is map)
+      && data.treeCoords is list && data.treeCoords.size() <= 200 && (data.treeCoords.size() == 0 || data.treeCoords[0] is map)
+      && data.rockCoords is list && data.rockCoords.size() <= 80 && (data.rockCoords.size() == 0 || data.rockCoords[0] is map)
+      && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidGearSlotTier(t) {
+      return t is string && t in ['none', 'starter', 'kings1', 'kings2'];
+    }
+
+    function isValidEquippedGear(g) {
+      return g is map
+        && g.keys().hasAll(['helm', 'armor', 'arms', 'boots', 'ring', 'neck', 'sword', 'bow'])
+        && g.keys().hasOnly(['helm', 'armor', 'arms', 'boots', 'ring', 'neck', 'sword', 'bow'])
+        && isValidGearSlotTier(g.helm)
+        && isValidGearSlotTier(g.armor)
+        && isValidGearSlotTier(g.arms)
+        && isValidGearSlotTier(g.boots)
+        && isValidGearSlotTier(g.ring)
+        && isValidGearSlotTier(g.neck)
+        && isValidGearSlotTier(g.sword)
+        && isValidGearSlotTier(g.bow);
+    }
+
+    function isValidTierPieceCounts(t) {
+      return t is map
+        && t.keys().hasAll(['helm', 'armor', 'arms', 'boots', 'ring', 'neck', 'sword', 'bow'])
+        && t.keys().hasOnly(['helm', 'armor', 'arms', 'boots', 'ring', 'neck', 'sword', 'bow'])
+        && t.helm is number && t.helm >= 0 && t.helm <= 999
+        && t.armor is number && t.armor >= 0 && t.armor <= 999
+        && t.arms is number && t.arms >= 0 && t.arms <= 999
+        && t.boots is number && t.boots >= 0 && t.boots <= 999
+        && t.ring is number && t.ring >= 0 && t.ring <= 999
+        && t.neck is number && t.neck >= 0 && t.neck <= 999
+        && t.sword is number && t.sword >= 0 && t.sword <= 999
+        && t.bow is number && t.bow >= 0 && t.bow <= 999;
+    }
+
+    function isValidPieceCounts(p) {
+      return p is map
+        && p.keys().hasAll(['starter', 'kings1', 'kings2'])
+        && p.keys().hasOnly(['starter', 'kings1', 'kings2'])
+        && isValidTierPieceCounts(p.starter)
+        && isValidTierPieceCounts(p.kings1)
+        && isValidTierPieceCounts(p.kings2);
+    }
+
+    function isValidPreferences(p) {
+      return p is map
+        && p.keys().hasAll(['cameraPreset', 'atmosphere', 'muted', 'quality', 'targetFps', 'hdrEnabled', 'freezeScenery', 'showProfiler'])
+        && p.keys().hasOnly(['cameraPreset', 'atmosphere', 'muted', 'quality', 'targetFps', 'hdrEnabled', 'freezeScenery', 'showProfiler'])
+        && p.cameraPreset is string && p.cameraPreset in ['close', 'standard', 'scenic']
+        && p.atmosphere is string && p.atmosphere in ['day', 'twilight']
+        && p.muted is bool
+        && p.quality is string && p.quality in ['low', 'medium', 'high']
+        && ((p.targetFps is string && p.targetFps == 'max') || (p.targetFps is number && p.targetFps in [30, 45, 60, 90, 120, 144]))
+        && p.hdrEnabled is bool
+        && p.freezeScenery is bool
+        && p.showProfiler is bool;
+    }
+
+    function isValidPlayerSave(data) {
+      return data.keys().hasAll([
+        'userId', 'displayName', 'level', 'exp', 'monstersSlain', 'bossesSlain',
+        'manaHits', 'highestDamage', 'gold', 'hpPotions', 'expPotions', 'divineElixirs',
+        'manaShards', 'ancientKeys', 'magicScrolls', 'beastTrophies', 'bossCores',
+        'starterSets', 'kings1Sets', 'kings2Sets', 'pieceCounts', 'equippedSet', 'equippedGear', 'armorEquipped', 'weaponMode',
+        'isTransformed', 'preferences',
+        'lastMapId', 'lastPosX', 'lastPosZ', 'lastYaw', 'playerHp', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'userId', 'displayName', 'level', 'exp', 'monstersSlain', 'bossesSlain',
+          'manaHits', 'highestDamage', 'gold', 'hpPotions', 'expPotions', 'divineElixirs',
+          'manaShards', 'ancientKeys', 'magicScrolls', 'beastTrophies', 'bossCores',
+          'starterSets', 'kings1Sets', 'kings2Sets', 'pieceCounts', 'equippedSet', 'equippedGear', 'armorEquipped', 'weaponMode',
+          'isTransformed', 'preferences',
+          'lastMapId', 'lastPosX', 'lastPosZ', 'lastYaw', 'playerHp', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48
+        && data.level is number && data.level >= 1 && data.level <= 50
+        && data.exp is number && data.exp >= 0 && data.exp <= 10000000
+        && data.monstersSlain is number && data.monstersSlain >= 0 && data.monstersSlain <= 10000000
+        && data.bossesSlain is number && data.bossesSlain >= 0 && data.bossesSlain <= 10000000
+        && data.manaHits is number && data.manaHits >= 0 && data.manaHits <= 10000000
+        && data.highestDamage is number && data.highestDamage >= 0 && data.highestDamage <= 10000000
+        && data.gold is number && data.gold >= 0 && data.gold <= 10000000
+        && data.hpPotions is number && data.hpPotions >= 0 && data.hpPotions <= 999
+        && data.expPotions is number && data.expPotions >= 0 && data.expPotions <= 999
+        && data.divineElixirs is number && data.divineElixirs >= 0 && data.divineElixirs <= 999
+        && data.manaShards is number && data.manaShards >= 0 && data.manaShards <= 9999
+        && data.ancientKeys is number && data.ancientKeys >= 0 && data.ancientKeys <= 9999
+        && data.magicScrolls is number && data.magicScrolls >= 0 && data.magicScrolls <= 9999
+        && data.beastTrophies is number && data.beastTrophies >= 0 && data.beastTrophies <= 9999
+        && data.bossCores is number && data.bossCores >= 0 && data.bossCores <= 999
+        && data.starterSets is number && data.starterSets >= 1 && data.starterSets <= 999
+        && data.kings1Sets is number && data.kings1Sets >= 0 && data.kings1Sets <= 999
+        && data.kings2Sets is number && data.kings2Sets >= 0 && data.kings2Sets <= 999
+        && isValidPieceCounts(data.pieceCounts)
+        && data.equippedSet is string && data.equippedSet in ['starter', 'kings1', 'kings2']
+        && isValidEquippedGear(data.equippedGear)
+        && data.armorEquipped is bool
+        && data.weaponMode is string && data.weaponMode in ['sword', 'bow']
+        && data.isTransformed is bool
+        && isValidPreferences(data.preferences)
+        && isValidId(data.lastMapId) && data.lastMapId.size() <= 64
+        && data.lastPosX is number && data.lastPosX >= -500 && data.lastPosX <= 500
+        && data.lastPosZ is number && data.lastPosZ >= -500 && data.lastPosZ <= 500
+        && data.lastYaw is number && data.lastYaw >= -20 && data.lastYaw <= 20
+        && data.playerHp is number && data.playerHp >= 0 && data.playerHp <= 500000
+        && data.updatedAt is timestamp;
+    }
+
+    match /worldMaps/{mapId} {
+      allow get: if isValidId(mapId);
+      allow create: if isAdmin()
+        && isValidId(mapId)
+        && isValidWorldMap(incoming())
+        && incoming().mapId == mapId
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(mapId)
+        && isValidWorldMap(incoming())
+        && incoming().mapId == existing().mapId
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'biome', 'version', 'playableRadius', 'terrainSize',
+          'playerSpawn', 'bossSpawn', 'shrineCenter', 'castlePos',
+          'portals', 'guardSpawns', 'landmarks',
+          'monsterSpawns', 'crystalCoords', 'treeCoords', 'rockCoords',
+          'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(mapId);
+    }
+
+    match /playerSaves/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidPlayerSave(incoming())
+        && incoming().userId == userId
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && (isOwner(userId) || isAdmin())
+        && isValidPlayerSave(incoming())
+        && incoming().userId == existing().userId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'level', 'exp', 'monstersSlain', 'bossesSlain',
+          'manaHits', 'highestDamage', 'gold', 'hpPotions', 'expPotions', 'divineElixirs',
+          'manaShards', 'ancientKeys', 'magicScrolls', 'beastTrophies', 'bossCores',
+          'starterSets', 'kings1Sets', 'kings2Sets', 'pieceCounts', 'equippedSet', 'equippedGear', 'armorEquipped', 'weaponMode',
+          'isTransformed', 'preferences',
+          'lastMapId', 'lastPosX', 'lastPosZ', 'lastYaw', 'playerHp', 'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+    }
+
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow write: if false;
+    }
+  }
+}
