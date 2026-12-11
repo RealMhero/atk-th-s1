@@ -3,6 +3,7 @@ import type {
   EquippedGearMap,
   GearPieceSlot,
   MonsterKind,
+  UpgradeVisualTier,
 } from '../game/progression.ts';
 
 export type ChatChannel = 'all' | 'system' | 'world' | 'guild' | 'party';
@@ -44,6 +45,8 @@ export interface NetworkPlayerState {
   armorEquipped: boolean;
   equippedSet: ArmorSetTier;
   equippedGear: EquippedGearMap;
+  weaponUpgradeTier?: UpgradeVisualTier;
+  armorButterflyTier?: UpgradeVisualTier;
   isTransformed: boolean;
   isSliding: boolean;
   isDead: boolean;
@@ -79,7 +82,10 @@ export type WorldDropKind =
   | 'magic_scroll'
   | 'beast_trophy'
   | 'boss_core'
-  | 'gear_piece';
+  | 'gear_piece'
+  | 'upgrade_stone_normal'
+  | 'upgrade_stone_high'
+  | 'upgrade_stone_super';
 
 export interface NetworkWorldDrop {
   id: string;
@@ -88,6 +94,7 @@ export interface NetworkWorldDrop {
   amount: number;
   gearTier?: ArmorSetTier;
   gearPiece?: GearPieceSlot;
+  upgradePlus?: number;
   x: number;
   y: number;
   z: number;
@@ -201,6 +208,8 @@ export type ServerToClientMessage =
       level: number;
       attackMult: number;
       isBossSlam: boolean;
+      isRanged?: boolean;
+      vfxColorHex?: number;
     }
   | { type: 'monster_respawn'; mapId: string; monster: NetworkMonsterState }
   | { type: 'drop_spawn'; mapId: string; drop: NetworkWorldDrop }

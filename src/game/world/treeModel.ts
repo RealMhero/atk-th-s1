@@ -1,5 +1,11 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import {
+  type AssetFetchMeta,
+  fetchArrayBufferWithProgress,
+  getKnownModelBytes,
+  parseGlbArrayBuffer,
+} from '../assetDownloader';
 
 export interface CachedTreeGlbAsset {
   geometry: THREE.BufferGeometry;
@@ -25,74 +31,75 @@ export function onTreeGlbModelReady(listener: () => void): () => void {
   };
 }
 
-export async function preloadTreeGlbModel(): Promise<CachedTreeGlbAsset> {
-  if (cachedTreeAsset) return cachedTreeAsset;
+export async function preloadTreeGlbModel(
+  onBytes?: (loaded: number, total: number, meta?: AssetFetchMeta) => void,
+): Promise<CachedTreeGlbAsset> {
+  if (cachedTreeAsset) {
+    const known = getKnownModelBytes('/models/tonmai1-v1.glb');
+    onBytes?.(known, known, { fromCache: true });
+    return cachedTreeAsset;
+  }
   if (treeLoadPromise) return treeLoadPromise;
 
   const loader = new GLTFLoader();
-  treeLoadPromise = new Promise<CachedTreeGlbAsset>((resolve, reject) => {
-    loader.load(
-      '/models/tonmai1-v1.glb',
-      (gltf) => {
-        const meshes: THREE.Mesh[] = [];
-        gltf.scene.updateMatrixWorld(true);
-        gltf.scene.traverse((obj) => {
-          if ((obj as THREE.Mesh).isMesh) {
-            meshes.push(obj as THREE.Mesh);
-          }
-        });
+  treeLoadPromise = (async (): Promise<CachedTreeGlbAsset> => {
+    const buffer = await fetchArrayBufferWithProgress('/models/tonmai1-v1.glb', onBytes);
+    const gltf = await parseGlbArrayBuffer(loader, buffer);
 
-        const firstMesh = meshes[0];
-        if (!firstMesh) {
-          reject(new Error('tonmai1-v1.glb contains no mesh geometry'));
-          return;
-        }
+    const meshes: THREE.Mesh[] = [];
+    gltf.scene.updateMatrixWorld(true);
+    gltf.scene.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        meshes.push(obj as THREE.Mesh);
+      }
+    });
 
-        const geo = firstMesh.geometry.clone();
-        if (!firstMesh.matrixWorld.equals(new THREE.Matrix4())) {
-          geo.applyMatrix4(firstMesh.matrixWorld);
-        }
-        geo.computeBoundingBox();
-        const box = geo.boundingBox!;
-        // Ensure base rests firmly on y = 0 if not already normalized
-        if (Math.abs(box.min.y) > 0.05) {
-          geo.translate(0, -box.min.y, 0);
-        }
-        geo.computeBoundingSphere();
+    const firstMesh = meshes[0];
+    if (!firstMesh) {
+      throw new Error('tonmai1-v1.glb contains no mesh geometry');
+    }
 
-        const rawMat = Array.isArray(firstMesh.material)
-          ? firstMesh.material[0]
-          : firstMesh.material;
-        const map = (rawMat as THREE.MeshStandardMaterial | undefined)?.map ?? null;
-        if (map) {
-          map.colorSpace = THREE.SRGBColorSpace;
-          map.anisotropy = 8;
-          map.needsUpdate = true;
-        }
+    const geo = firstMesh.geometry.clone();
+    if (!firstMesh.matrixWorld.equals(new THREE.Matrix4())) {
+      geo.applyMatrix4(firstMesh.matrixWorld);
+    }
+    geo.computeBoundingBox();
+    const box = geo.boundingBox!;
+    // Ensure base rests firmly on y = 0 if not already normalized
+    if (Math.abs(box.min.y) > 0.05) {
+      geo.translate(0, -box.min.y, 0);
+    }
+    geo.computeBoundingSphere();
 
-        const material = new THREE.MeshStandardMaterial({
-          map,
-          color: 0xffffff,
-          roughness: 0.78,
-          metalness: 0.02,
-          envMapIntensity: 0.72,
-          alphaTest: 0.35,
-          side: THREE.DoubleSide,
-        });
+    const rawMat = Array.isArray(firstMesh.material)
+      ? firstMesh.material[0]
+      : firstMesh.material;
+    const map = (rawMat as THREE.MeshStandardMaterial | undefined)?.map ?? null;
+    if (map) {
+      map.colorSpace = THREE.SRGBColorSpace;
+      map.anisotropy = 8;
+      map.needsUpdate = true;
+    }
 
-        cachedTreeAsset = { geometry: geo, material };
-        for (const cb of [...readyListeners]) {
-          readyListeners.delete(cb);
-          cb();
-        }
-        resolve(cachedTreeAsset);
-      },
-      undefined,
-      (err) => {
-        treeLoadPromise = null;
-        reject(err);
-      },
-    );
+    const material = new THREE.MeshStandardMaterial({
+      map,
+      color: 0xffffff,
+      roughness: 0.78,
+      metalness: 0.02,
+      envMapIntensity: 0.72,
+      alphaTest: 0.35,
+      side: THREE.DoubleSide,
+    });
+
+    cachedTreeAsset = { geometry: geo, material };
+    for (const cb of [...readyListeners]) {
+      readyListeners.delete(cb);
+      cb();
+    }
+    return cachedTreeAsset;
+  })().catch((err) => {
+    treeLoadPromise = null;
+    throw err;
   });
 
   return treeLoadPromise;

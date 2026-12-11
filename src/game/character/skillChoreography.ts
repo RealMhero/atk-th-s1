@@ -120,7 +120,7 @@ export function evaluateSkillChoreography(
       state.rightWristX = 0.35 * thrustPhase - 0.45 * liftPhase;
 
       state.leftShoulderX = -0.62;
-      state.leftShoulderZ = -0.28;
+      state.leftShoulderZ = -0.16;
       state.leftElbowX = -1.18;
 
       if (p >= 0.22 && p <= 0.48) {
@@ -177,7 +177,7 @@ export function evaluateSkillChoreography(
       state.leftWristX = 0.12 * holdReach;
 
       state.rightShoulderX = -0.32;
-      state.rightShoulderZ = 0.38;
+      state.rightShoulderZ = 0.18;
       state.rightElbowX = -0.78;
       state.targetSlashLight = holdReach * 6.5;
       rig.slashLight.color.setHex(0x38bdf8);
@@ -213,7 +213,7 @@ export function evaluateSkillChoreography(
       state.leftElbowX = -0.32 * raiseW - 0.82 * slamW;
 
       state.rightShoulderX = 0.25 * slamW - 0.22;
-      state.rightShoulderZ = 0.42;
+      state.rightShoulderZ = 0.18;
       state.rightElbowX = -0.68;
 
       state.targetSlashLight = Math.max(raiseW * 4.5, slamW * 12);
@@ -261,7 +261,7 @@ export function evaluateSkillChoreography(
         state.rightWristX = 0.28 * thrustW;
       }
       state.leftShoulderX = -0.58;
-      state.leftShoulderZ = -0.32;
+      state.leftShoulderZ = -0.16;
       state.leftElbowX = -1.16;
 
       if (p > 0.08 && p < 0.58) {
@@ -568,9 +568,9 @@ export function evaluateSkillChoreography(
         state.spineTwistY = (isLeft ? -0.78 : 0.78) * wave;
         state.spineLeanX = 0.34 * wave;
         state.leftShoulderX = isLeft ? -1.45 * wave - 0.3 : -0.45;
-        state.leftShoulderZ = isLeft ? -0.9 + 1.35 * wave : -0.45;
+        state.leftShoulderZ = isLeft ? -0.9 + 1.35 * wave : -0.18;
         state.rightShoulderX = !isLeft ? -1.45 * wave - 0.3 : -0.45;
-        state.rightShoulderZ = !isLeft ? 0.9 - 1.35 * wave : 0.45;
+        state.rightShoulderZ = !isLeft ? 0.9 - 1.35 * wave : 0.18;
         state.leftElbowX = -0.22;
         state.rightElbowX = -0.22;
 

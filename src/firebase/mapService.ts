@@ -23,16 +23,20 @@ import { sanitizePlayerPreferences } from '../game/settings';
 import { DEFAULT_INVENTORY } from '../game/inventory';
 import {
   ARMOR_SET_DEFS,
+  ARMOR_SET_ORDER,
   type ArmorSetTier,
+  clampUpgradeLevel,
   createInitialPieceCounts,
+  createInitialUpgradeLevels,
   DEFAULT_EQUIPPED_GEAR,
   type EquippedGearMap,
   GEAR_PIECE_ORDER,
   type GearPieceCounts,
+  type GearUpgradeLevels,
   getDominantArmorTier,
-  isValidArmorSetTier,
-  isValidGearSlotTier,
   MAX_PLAYER_LEVEL,
+  normalizeArmorSetTier,
+  normalizeGearSlotTier,
 } from '../game/progression';
 import {
   auth,
@@ -54,6 +58,7 @@ export interface MapPreloadResult {
 }
 
 const MAP_CACHE_PREFIX = 'aetherknight_world_map_v3_';
+const memoryMapCache = new Map<string, MapPreloadResult>();
 
 function readCachedMap(mapId: string): WorldMapData | null {
   try {
@@ -75,40 +80,34 @@ function writeCachedMap(mapData: WorldMapData): void {
   }
 }
 
-export async function preloadWorldMap(
-  mapId: string = ACTIVE_MAP_ID,
-  onProgress?: (pct: number, statusLabel: string) => void,
+async function fetchSingleWorldMap(
+  validId: string,
+  reachable: boolean,
 ): Promise<MapPreloadResult> {
-  const validId =
-    MAP_ID_PATTERN.test(mapId) && mapId.length <= MAP_LIMITS.maxIdLength
-      ? mapId
-      : ACTIVE_MAP_ID;
   const cached = readCachedMap(validId);
   const fallbackMap = cached ?? getFallbackWorldMap(validId);
 
-  onProgress?.(12, `กำลังเชื่อมต่อฐานข้อมูลแผนที่ ${fallbackMap.name} บน Firebase...`);
-  const reachable = await testConnection();
-
   if (!reachable) {
-    onProgress?.(36, `กำลังดึงข้อมูลแผนที่ "${fallbackMap.name}" จากแคช...`);
-    return {
+    const res: MapPreloadResult = {
       mapData: fallbackMap,
       source: cached ? 'cache' : 'local',
       fromServer: false,
     };
+    memoryMapCache.set(validId, res);
+    return res;
   }
 
   const mapPath = `worldMaps/${validId}`;
   try {
-    onProgress?.(24, `กำลังดึงไฟล์แผนที่ "${fallbackMap.name}" จาก Firebase...`);
     if (USE_REALTIME_DATABASE && rtdb) {
       const snap = await rtdbGet(rtdbRef(rtdb, mapPath));
       if (snap.exists()) {
         const parsed = sanitizeWorldMapData(snap.val());
         if (parsed && parsed.version >= fallbackMap.version) {
           writeCachedMap(parsed);
-          onProgress?.(44, `ดึงข้อมูลแผนที่ "${parsed.name}" จาก Firebase สำเร็จ`);
-          return { mapData: parsed, source: 'firebase', fromServer: true };
+          const res: MapPreloadResult = { mapData: parsed, source: 'firebase', fromServer: true };
+          memoryMapCache.set(validId, res);
+          return res;
         }
       }
     } else {
@@ -117,42 +116,111 @@ export async function preloadWorldMap(
         const parsed = sanitizeWorldMapData(snap.data());
         if (parsed && parsed.version >= fallbackMap.version) {
           writeCachedMap(parsed);
-          onProgress?.(44, `ดึงข้อมูลแผนที่ "${parsed.name}" จาก Firebase สำเร็จ`);
-          return { mapData: parsed, source: 'firebase', fromServer: true };
+          const res: MapPreloadResult = { mapData: parsed, source: 'firebase', fromServer: true };
+          memoryMapCache.set(validId, res);
+          return res;
         }
       }
     }
-    onProgress?.(44, `เตรียมไฟล์แผนที่ "${fallbackMap.name}" เรียบร้อย`);
-    return {
+    const res: MapPreloadResult = {
       mapData: fallbackMap,
       source: cached ? 'cache' : 'local',
       fromServer: false,
     };
+    memoryMapCache.set(validId, res);
+    return res;
   } catch (error) {
     const msg = error instanceof Error ? error.message.toLowerCase() : '';
     if (
       msg.includes('offline') ||
       msg.includes('unavailable') ||
       msg.includes('network') ||
+      msg.includes('fetch') ||
+      msg.includes('timeout') ||
       msg.includes('permission') ||
       msg.includes('not-found')
     ) {
-      onProgress?.(44, `โหลดแผนที่ "${fallbackMap.name}" จากแคชเรียบร้อย`);
-      return {
+      const res: MapPreloadResult = {
         mapData: fallbackMap,
         source: cached ? 'cache' : 'local',
         fromServer: false,
       };
+      memoryMapCache.set(validId, res);
+      return res;
     }
-    handleFirestoreError(error, OperationType.GET, mapPath);
+    const res: MapPreloadResult = {
+      mapData: fallbackMap,
+      source: cached ? 'cache' : 'local',
+      fromServer: false,
+    };
+    memoryMapCache.set(validId, res);
+    return res;
   }
+}
+
+export async function preloadWorldMap(
+  mapId: string = ACTIVE_MAP_ID,
+  onProgress?: (pct: number, statusLabel: string) => void,
+): Promise<MapPreloadResult> {
+  const validId =
+    MAP_ID_PATTERN.test(mapId) && mapId.length <= MAP_LIMITS.maxIdLength
+      ? mapId
+      : ACTIVE_MAP_ID;
+  const cached = memoryMapCache.get(validId);
+  if (cached) {
+    onProgress?.(44, `แผนที่ "${cached.mapData.name}" พร้อมใช้งานแล้ว`);
+    return cached;
+  }
+  const fallbackMap = readCachedMap(validId) ?? getFallbackWorldMap(validId);
+  onProgress?.(18, `กำลังโหลดข้อมูลแผนที่ "${fallbackMap.name}"...`);
+  const reachable = await testConnection();
+  const res = await fetchSingleWorldMap(validId, reachable);
+  onProgress?.(44, `เตรียมแผนที่ "${res.mapData.name}" เรียบร้อย`);
+  return res;
+}
+
+export async function preloadAllWorldMaps(
+  primaryMapId: string = ACTIVE_MAP_ID,
+  onProgress?: (completed: number, total: number, mapName: string) => void,
+): Promise<MapPreloadResult> {
+  const validPrimary =
+    MAP_ID_PATTERN.test(primaryMapId) && primaryMapId.length <= MAP_LIMITS.maxIdLength
+      ? primaryMapId
+      : ACTIVE_MAP_ID;
+  const reachable = await testConnection();
+  const mapList = ALL_DEFAULT_MAPS;
+  let completed = 0;
+
+  const results = await Promise.all(
+    mapList.map(async (m) => {
+      const res = await fetchSingleWorldMap(m.mapId, reachable);
+      completed += 1;
+      onProgress?.(completed, mapList.length, res.mapData.name);
+      return res;
+    }),
+  );
+
+  return (
+    results.find((r) => r.mapData.mapId === validPrimary) ??
+    memoryMapCache.get(validPrimary) ??
+    fetchSingleWorldMap(validPrimary, reachable)
+  );
 }
 
 export async function loadWorldMapForPortal(
   mapId: string,
   onProgress?: (pct: number, statusLabel: string) => void,
 ): Promise<MapPreloadResult> {
-  return preloadWorldMap(mapId, onProgress);
+  const validId =
+    MAP_ID_PATTERN.test(mapId) && mapId.length <= MAP_LIMITS.maxIdLength
+      ? mapId
+      : ACTIVE_MAP_ID;
+  const mem = memoryMapCache.get(validId);
+  if (mem) {
+    onProgress?.(44, `กำลังเปิดประตูสู่ "${mem.mapData.name}"...`);
+    return mem;
+  }
+  return preloadWorldMap(validId, onProgress);
 }
 
 export function subscribeToWorldMap(
@@ -304,23 +372,76 @@ function clampCoord(val: unknown, fallback: number, min: number, max: number): n
   return round2(Math.min(max, Math.max(min, n)));
 }
 
+const LEGACY_TIER_ALIAS: ReadonlyArray<{ legacy: string; tier: ArmorSetTier }> = [
+  { legacy: 'starter', tier: 'lv1' },
+  { legacy: 'kings1', tier: 'lv20' },
+  { legacy: 'kings2', tier: 'lv30' },
+];
+
+function sanitizeSetCounts(raw: Record<string, unknown>): Record<ArmorSetTier, number> {
+  const out: Record<ArmorSetTier, number> = {
+    lv1: Math.min(999, Math.max(1, Math.round(typeof raw.starterSets === 'number' ? raw.starterSets : DEFAULT_INVENTORY.setCounts.lv1))),
+    lv10: 0,
+    lv20: Math.min(999, Math.max(0, Math.round(typeof raw.kings1Sets === 'number' ? raw.kings1Sets : 0))),
+    lv30: Math.min(999, Math.max(0, Math.round(typeof raw.kings2Sets === 'number' ? raw.kings2Sets : 0))),
+    lv40: 0,
+    lv50: 0,
+  };
+  const src = raw.setCounts && typeof raw.setCounts === 'object' ? (raw.setCounts as Record<string, unknown>) : null;
+  if (src) {
+    for (const tier of ARMOR_SET_ORDER) {
+      const val = src[tier];
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        out[tier] = Math.min(999, Math.max(tier === 'lv1' ? 1 : 0, Math.round(val)));
+      }
+    }
+  }
+  return out;
+}
+
 function sanitizePieceCounts(
   raw: unknown,
-  legacyCounts: Record<ArmorSetTier, number>,
+  setCounts: Record<ArmorSetTier, number>,
 ): GearPieceCounts {
   const out = createInitialPieceCounts(1);
   const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-  const tiers: ArmorSetTier[] = ['starter', 'kings1', 'kings2'];
-  for (const tier of tiers) {
-    const tierRaw = src[tier] && typeof src[tier] === 'object' ? (src[tier] as Record<string, unknown>) : null;
+
+  for (const tier of ARMOR_SET_ORDER) {
+    const alias = LEGACY_TIER_ALIAS.find((a) => a.tier === tier);
+    const tierRawObj =
+      src[tier] && typeof src[tier] === 'object'
+        ? (src[tier] as Record<string, unknown>)
+        : alias && src[alias.legacy] && typeof src[alias.legacy] === 'object'
+          ? (src[alias.legacy] as Record<string, unknown>)
+          : null;
     for (const piece of GEAR_PIECE_ORDER) {
-      const val = tierRaw?.[piece];
-      const minWeapon = tier === 'starter' && (piece === 'sword' || piece === 'bow') ? 1 : 0;
+      const val = tierRawObj?.[piece];
+      const minWeapon = tier === 'lv1' && (piece === 'sword' || piece === 'bow') ? 1 : 0;
       if (typeof val === 'number' && Number.isFinite(val)) {
         out[tier][piece] = Math.min(999, Math.max(minWeapon, Math.round(val)));
       } else {
-        out[tier][piece] = Math.min(999, Math.max(minWeapon, legacyCounts[tier]));
+        out[tier][piece] = Math.min(999, Math.max(minWeapon, setCounts[tier] ?? 0));
       }
+    }
+  }
+  return out;
+}
+
+function sanitizeUpgradeLevels(raw: unknown): GearUpgradeLevels {
+  const out = createInitialUpgradeLevels();
+  if (!raw || typeof raw !== 'object') return out;
+  const src = raw as Record<string, unknown>;
+  for (const tier of ARMOR_SET_ORDER) {
+    const alias = LEGACY_TIER_ALIAS.find((a) => a.tier === tier);
+    const tierRaw =
+      src[tier] && typeof src[tier] === 'object'
+        ? (src[tier] as Record<string, unknown>)
+        : alias && src[alias.legacy] && typeof src[alias.legacy] === 'object'
+          ? (src[alias.legacy] as Record<string, unknown>)
+          : null;
+    if (!tierRaw) continue;
+    for (const piece of GEAR_PIECE_ORDER) {
+      out[tier][piece] = clampUpgradeLevel(tierRaw[piece]);
     }
   }
   return out;
@@ -336,10 +457,9 @@ function sanitizeEquippedGear(
   if (raw && typeof raw === 'object') {
     const src = raw as Record<string, unknown>;
     for (const piece of GEAR_PIECE_ORDER) {
-      const candidate = src[piece];
-      if (!isValidGearSlotTier(candidate)) continue;
+      const candidate = normalizeGearSlotTier(src[piece], 'none');
       if (candidate === 'none') {
-        out[piece] = piece === 'sword' || piece === 'bow' ? 'starter' : 'none';
+        out[piece] = piece === 'sword' || piece === 'bow' ? 'lv1' : 'none';
       } else if (
         (pieceCounts[candidate]?.[piece] ?? 0) > 0 &&
         level >= ARMOR_SET_DEFS[candidate].requiredLevel
@@ -350,7 +470,7 @@ function sanitizeEquippedGear(
     return out;
   }
 
-  if (legacySet !== 'starter' && level >= ARMOR_SET_DEFS[legacySet].requiredLevel) {
+  if (legacySet !== 'lv1' && level >= ARMOR_SET_DEFS[legacySet].requiredLevel) {
     for (const piece of GEAR_PIECE_ORDER) {
       if ((pieceCounts[legacySet]?.[piece] ?? 0) > 0) {
         out[piece] = legacySet;
@@ -371,31 +491,13 @@ function parsePlayerSaveDoc(userId: string, raw: Record<string, unknown>, fallba
   const parsedHp = Number.isFinite(rawHp) ? Math.min(500000, Math.max(0, Math.round(rawHp))) : 120;
 
   const level = Math.min(MAX_PLAYER_LEVEL, Math.max(1, Math.round(Number(raw.level) || 1)));
-  const starterSets = Math.min(
-    999,
-    Math.max(1, Math.round(typeof raw.starterSets === 'number' ? raw.starterSets : DEFAULT_INVENTORY.starterSets)),
-  );
-  const kings1Sets = Math.min(
-    999,
-    Math.max(0, Math.round(typeof raw.kings1Sets === 'number' ? raw.kings1Sets : 0)),
-  );
-  const kings2Sets = Math.min(
-    999,
-    Math.max(0, Math.round(typeof raw.kings2Sets === 'number' ? raw.kings2Sets : 0)),
-  );
-  const pieceCounts = sanitizePieceCounts(raw.pieceCounts, {
-    starter: starterSets,
-    kings1: kings1Sets,
-    kings2: kings2Sets,
-  });
-  const candidateSet = isValidArmorSetTier(raw.equippedSet) ? raw.equippedSet : 'starter';
+  const setCounts = sanitizeSetCounts(raw);
+  const pieceCounts = sanitizePieceCounts(raw.pieceCounts, setCounts);
+  const gearUpgradeLevels = sanitizeUpgradeLevels(raw.gearUpgradeLevels);
+  const candidateSet = normalizeArmorSetTier(raw.equippedSet, 'lv1');
   const ownsCandidate =
-    candidateSet === 'kings2'
-      ? kings2Sets > 0 && level >= ARMOR_SET_DEFS.kings2.requiredLevel
-      : candidateSet === 'kings1'
-        ? kings1Sets > 0 && level >= ARMOR_SET_DEFS.kings1.requiredLevel
-        : true;
-  const legacyEquippedSet = ownsCandidate ? candidateSet : 'starter';
+    (setCounts[candidateSet] ?? 0) > 0 && level >= ARMOR_SET_DEFS[candidateSet].requiredLevel;
+  const legacyEquippedSet = ownsCandidate ? candidateSet : 'lv1';
   const equippedGear = sanitizeEquippedGear(raw.equippedGear, pieceCounts, level, legacyEquippedSet);
   const equippedSet = getDominantArmorTier(equippedGear);
 
@@ -415,15 +517,24 @@ function parsePlayerSaveDoc(userId: string, raw: Record<string, unknown>, fallba
     hpPotions: Math.min(999, Math.max(0, Math.round(typeof raw.hpPotions === 'number' ? raw.hpPotions : DEFAULT_INVENTORY.hpPotions))),
     expPotions: Math.min(999, Math.max(0, Math.round(typeof raw.expPotions === 'number' ? raw.expPotions : 0))),
     divineElixirs: Math.min(999, Math.max(0, Math.round(typeof raw.divineElixirs === 'number' ? raw.divineElixirs : DEFAULT_INVENTORY.divineElixirs))),
+    warpScrolls: Math.min(999, Math.max(0, Math.round(typeof raw.warpScrolls === 'number' ? raw.warpScrolls : DEFAULT_INVENTORY.warpScrolls))),
     manaShards: Math.min(9999, Math.max(0, Math.round(typeof raw.manaShards === 'number' ? raw.manaShards : 0))),
     ancientKeys: Math.min(9999, Math.max(0, Math.round(typeof raw.ancientKeys === 'number' ? raw.ancientKeys : 0))),
     magicScrolls: Math.min(9999, Math.max(0, Math.round(typeof raw.magicScrolls === 'number' ? raw.magicScrolls : 0))),
     beastTrophies: Math.min(9999, Math.max(0, Math.round(typeof raw.beastTrophies === 'number' ? raw.beastTrophies : 0))),
     bossCores: Math.min(999, Math.max(0, Math.round(typeof raw.bossCores === 'number' ? raw.bossCores : 0))),
-    starterSets,
-    kings1Sets,
-    kings2Sets,
+    crystalSeals: Math.min(9999999, Math.max(0, Math.round(typeof raw.crystalSeals === 'number' ? raw.crystalSeals : 0))),
+    upgradeStonesNormal: Math.min(99999, Math.max(0, Math.round(typeof raw.upgradeStonesNormal === 'number' ? raw.upgradeStonesNormal : 0))),
+    upgradeStonesHigh: Math.min(9999, Math.max(0, Math.round(typeof raw.upgradeStonesHigh === 'number' ? raw.upgradeStonesHigh : 0))),
+    upgradeStonesSuper: Math.min(9999, Math.max(0, Math.round(typeof raw.upgradeStonesSuper === 'number' ? raw.upgradeStonesSuper : 0))),
+    miningGloves: Math.min(999, Math.max(0, Math.round(typeof raw.miningGloves === 'number' ? raw.miningGloves : 0))),
+    miningGloveDurability: Math.min(100, Math.max(0, Math.round(typeof raw.miningGloveDurability === 'number' ? raw.miningGloveDurability : 0))),
+    setCounts,
+    starterSets: setCounts.lv1,
+    kings1Sets: setCounts.lv20,
+    kings2Sets: setCounts.lv30,
     pieceCounts,
+    gearUpgradeLevels,
     equippedSet,
     equippedGear,
     armorEquipped: typeof raw.armorEquipped === 'boolean' ? raw.armorEquipped : true,
@@ -441,10 +552,35 @@ function parsePlayerSaveDoc(userId: string, raw: Record<string, unknown>, fallba
 }
 
 const LOCAL_SAVE_PREFIX = 'aetherknight_player_save_v1_';
+const GUEST_UID_KEY = 'aetherknight_guest_uid_v1';
+const GUEST_NAME_KEY = 'aetherknight_guest_name_v1';
 
-export function buildInitialPlayerSave(user: User, preferredDisplayName?: string): PlayerSaveData {
-  const uid = user.uid;
-  const fallbackName = sanitizeDisplayName(preferredDisplayName?.trim() || user.displayName, user.email);
+export function getOrCreateGuestProfile(): { uid: string; displayName: string } {
+  let uid = 'knight_local';
+  let displayName = 'อัศวินแห่งเอเธอร์';
+  try {
+    const existingUid = window.localStorage.getItem(GUEST_UID_KEY);
+    if (existingUid && MAP_ID_PATTERN.test(existingUid)) {
+      uid = existingUid;
+    } else {
+      uid = `knight_${Math.random().toString(36).slice(2, 8)}`;
+      window.localStorage.setItem(GUEST_UID_KEY, uid);
+    }
+    const existingName = window.localStorage.getItem(GUEST_NAME_KEY);
+    if (existingName && existingName.trim()) {
+      displayName = existingName.trim().slice(0, 48);
+    } else {
+      displayName = `Knight-${uid.slice(-4).toUpperCase()}`;
+      window.localStorage.setItem(GUEST_NAME_KEY, displayName);
+    }
+  } catch {
+    // Fallback for restricted storage environments
+  }
+  return { uid, displayName };
+}
+
+export function buildInitialGuestSave(uid: string, preferredDisplayName?: string): PlayerSaveData {
+  const fallbackName = (preferredDisplayName?.trim() || 'Knight').slice(0, 48);
   const starterMap = getFallbackWorldMap(ACTIVE_MAP_ID);
   return {
     userId: uid,
@@ -459,16 +595,25 @@ export function buildInitialPlayerSave(user: User, preferredDisplayName?: string
     hpPotions: DEFAULT_INVENTORY.hpPotions,
     expPotions: 0,
     divineElixirs: DEFAULT_INVENTORY.divineElixirs,
+    warpScrolls: DEFAULT_INVENTORY.warpScrolls,
     manaShards: 0,
     ancientKeys: 0,
     magicScrolls: 0,
     beastTrophies: 0,
     bossCores: 0,
-    starterSets: DEFAULT_INVENTORY.starterSets,
+    crystalSeals: 0,
+    upgradeStonesNormal: 0,
+    upgradeStonesHigh: 0,
+    upgradeStonesSuper: 0,
+    miningGloves: 0,
+    miningGloveDurability: 0,
+    setCounts: { ...DEFAULT_INVENTORY.setCounts },
+    starterSets: DEFAULT_INVENTORY.setCounts.lv1,
     kings1Sets: 0,
     kings2Sets: 0,
     pieceCounts: createInitialPieceCounts(1),
-    equippedSet: 'starter',
+    gearUpgradeLevels: createInitialUpgradeLevels(),
+    equippedSet: 'lv1',
     equippedGear: { ...DEFAULT_EQUIPPED_GEAR },
     armorEquipped: true,
     weaponMode: 'sword',
@@ -482,6 +627,31 @@ export function buildInitialPlayerSave(user: User, preferredDisplayName?: string
   };
 }
 
+export function getLocalPlayerSaveById(uid: string, preferredDisplayName?: string): PlayerSaveData {
+  const fallbackName = (preferredDisplayName?.trim() || 'Knight').slice(0, 48);
+  try {
+    const raw = window.localStorage.getItem(`${LOCAL_SAVE_PREFIX}${uid}`);
+    if (raw) {
+      return parsePlayerSaveDoc(uid, JSON.parse(raw) as Record<string, unknown>, fallbackName);
+    }
+  } catch {
+    // Ignore malformed local save
+  }
+  return buildInitialGuestSave(uid, fallbackName);
+}
+
+export function saveLocalPlayerProgress(save: PlayerSaveData): PlayerSaveData {
+  const normalized = parsePlayerSaveDoc(save.userId, save as unknown as Record<string, unknown>, save.displayName || 'Knight');
+  writeLocalPlayerSave(normalized);
+  return normalized;
+}
+
+export function buildInitialPlayerSave(user: User, preferredDisplayName?: string): PlayerSaveData {
+  const uid = user.uid;
+  const fallbackName = sanitizeDisplayName(preferredDisplayName?.trim() || user.displayName, user.email);
+  return buildInitialGuestSave(uid, fallbackName);
+}
+
 export function writeLocalPlayerSave(save: PlayerSaveData): void {
   try {
     window.localStorage.setItem(`${LOCAL_SAVE_PREFIX}${save.userId}`, JSON.stringify(save));
@@ -493,15 +663,7 @@ export function writeLocalPlayerSave(save: PlayerSaveData): void {
 export function getLocalOrInitialPlayerSave(user: User, preferredDisplayName?: string): PlayerSaveData {
   const uid = user.uid;
   const fallbackName = sanitizeDisplayName(preferredDisplayName?.trim() || user.displayName, user.email);
-  try {
-    const raw = window.localStorage.getItem(`${LOCAL_SAVE_PREFIX}${uid}`);
-    if (raw) {
-      return parsePlayerSaveDoc(uid, JSON.parse(raw) as Record<string, unknown>, fallbackName);
-    }
-  } catch {
-    // Ignore malformed local save
-  }
-  return buildInitialPlayerSave(user, preferredDisplayName);
+  return getLocalPlayerSaveById(uid, fallbackName);
 }
 
 const inFlightInitialSaves = new Map<string, Promise<PlayerSaveData>>();
@@ -541,14 +703,22 @@ export async function ensureInitialPlayerSave(user: User, preferredDisplayName?:
           typeof rawData.gold !== 'number' ||
           typeof rawData.hpPotions !== 'number' ||
           typeof rawData.expPotions !== 'number' ||
+          typeof rawData.warpScrolls !== 'number' ||
           typeof rawData.ancientKeys !== 'number' ||
           typeof rawData.magicScrolls !== 'number' ||
           typeof rawData.bossCores !== 'number' ||
-          typeof rawData.starterSets !== 'number' ||
-          typeof rawData.kings1Sets !== 'number' ||
-          typeof rawData.kings2Sets !== 'number' ||
+          typeof rawData.crystalSeals !== 'number' ||
+          typeof rawData.upgradeStonesNormal !== 'number' ||
+          typeof rawData.upgradeStonesHigh !== 'number' ||
+          typeof rawData.upgradeStonesSuper !== 'number' ||
+          typeof rawData.miningGloves !== 'number' ||
+          typeof rawData.miningGloveDurability !== 'number' ||
+          typeof rawData.setCounts !== 'object' ||
+          rawData.setCounts === null ||
           typeof rawData.pieceCounts !== 'object' ||
           rawData.pieceCounts === null ||
+          typeof rawData.gearUpgradeLevels !== 'object' ||
+          rawData.gearUpgradeLevels === null ||
           typeof rawData.equippedSet !== 'string' ||
           typeof rawData.equippedGear !== 'object' ||
           rawData.equippedGear === null ||
@@ -594,16 +764,25 @@ export async function ensureInitialPlayerSave(user: User, preferredDisplayName?:
         hpPotions: DEFAULT_INVENTORY.hpPotions,
         expPotions: 0,
         divineElixirs: DEFAULT_INVENTORY.divineElixirs,
+        warpScrolls: DEFAULT_INVENTORY.warpScrolls,
         manaShards: 0,
         ancientKeys: 0,
         magicScrolls: 0,
         beastTrophies: 0,
         bossCores: 0,
-        starterSets: DEFAULT_INVENTORY.starterSets,
+        crystalSeals: 0,
+        upgradeStonesNormal: 0,
+        upgradeStonesHigh: 0,
+        upgradeStonesSuper: 0,
+        miningGloves: 0,
+        miningGloveDurability: 0,
+        setCounts: { ...DEFAULT_INVENTORY.setCounts },
+        starterSets: DEFAULT_INVENTORY.setCounts.lv1,
         kings1Sets: 0,
         kings2Sets: 0,
         pieceCounts: createInitialPieceCounts(1),
-        equippedSet: 'starter',
+        gearUpgradeLevels: createInitialUpgradeLevels(),
+        equippedSet: 'lv1',
         equippedGear: { ...DEFAULT_EQUIPPED_GEAR },
         armorEquipped: true,
         weaponMode: 'sword',
@@ -743,24 +922,21 @@ export async function savePlayerProgress(save: PlayerSaveData): Promise<void> {
   const cleanName = sanitizeDisplayName(save.displayName || user.displayName, user.email);
 
   const level = Math.min(MAX_PLAYER_LEVEL, Math.max(1, Math.round(save.level)));
-  const starterSets = Math.min(999, Math.max(1, Math.round(save.starterSets ?? 1)));
-  const kings1Sets = Math.min(999, Math.max(0, Math.round(save.kings1Sets ?? 0)));
-  const kings2Sets = Math.min(999, Math.max(0, Math.round(save.kings2Sets ?? 0)));
-  const pieceCounts = sanitizePieceCounts(save.pieceCounts, {
-    starter: starterSets,
-    kings1: kings1Sets,
-    kings2: kings2Sets,
-  });
-  const candidateSet = isValidArmorSetTier(save.equippedSet) ? save.equippedSet : 'starter';
+  const setCounts = sanitizeSetCounts(save as unknown as Record<string, unknown>);
+  const pieceCounts = sanitizePieceCounts(save.pieceCounts, setCounts);
+  const gearUpgradeLevels = sanitizeUpgradeLevels(save.gearUpgradeLevels);
+  const candidateSet = normalizeArmorSetTier(save.equippedSet, 'lv1');
   const legacySet =
-    candidateSet === 'kings2' && kings2Sets > 0 && level >= ARMOR_SET_DEFS.kings2.requiredLevel
-      ? 'kings2'
-      : candidateSet === 'kings1' && kings1Sets > 0 && level >= ARMOR_SET_DEFS.kings1.requiredLevel
-        ? 'kings1'
-        : 'starter';
+    (setCounts[candidateSet] ?? 0) > 0 && level >= ARMOR_SET_DEFS[candidateSet].requiredLevel
+      ? candidateSet
+      : 'lv1';
   const equippedGear = sanitizeEquippedGear(save.equippedGear, pieceCounts, level, legacySet);
   const equippedSet = getDominantArmorTier(equippedGear);
   const preferences = sanitizePlayerPreferences(save.preferences, user.uid);
+  const warpScrolls = Math.min(
+    999,
+    Math.max(0, Math.round(save.warpScrolls ?? DEFAULT_INVENTORY.warpScrolls)),
+  );
 
   const payload = {
     userId: user.uid,
@@ -775,15 +951,24 @@ export async function savePlayerProgress(save: PlayerSaveData): Promise<void> {
     hpPotions: Math.min(999, Math.max(0, Math.round(save.hpPotions ?? 0))),
     expPotions: Math.min(999, Math.max(0, Math.round(save.expPotions ?? 0))),
     divineElixirs: Math.min(999, Math.max(0, Math.round(save.divineElixirs ?? 0))),
+    warpScrolls,
     manaShards: Math.min(9999, Math.max(0, Math.round(save.manaShards ?? 0))),
     ancientKeys: Math.min(9999, Math.max(0, Math.round(save.ancientKeys ?? 0))),
     magicScrolls: Math.min(9999, Math.max(0, Math.round(save.magicScrolls ?? 0))),
     beastTrophies: Math.min(9999, Math.max(0, Math.round(save.beastTrophies ?? 0))),
     bossCores: Math.min(999, Math.max(0, Math.round(save.bossCores ?? 0))),
-    starterSets,
-    kings1Sets,
-    kings2Sets,
+    crystalSeals: Math.min(9999999, Math.max(0, Math.round(save.crystalSeals ?? 0))),
+    upgradeStonesNormal: Math.min(99999, Math.max(0, Math.round(save.upgradeStonesNormal ?? 0))),
+    upgradeStonesHigh: Math.min(9999, Math.max(0, Math.round(save.upgradeStonesHigh ?? 0))),
+    upgradeStonesSuper: Math.min(9999, Math.max(0, Math.round(save.upgradeStonesSuper ?? 0))),
+    miningGloves: Math.min(999, Math.max(0, Math.round(save.miningGloves ?? 0))),
+    miningGloveDurability: Math.min(100, Math.max(0, Math.round(save.miningGloveDurability ?? 0))),
+    setCounts,
+    starterSets: setCounts.lv1,
+    kings1Sets: setCounts.lv20,
+    kings2Sets: setCounts.lv30,
     pieceCounts,
+    gearUpgradeLevels,
     equippedSet,
     equippedGear,
     armorEquipped: Boolean(save.armorEquipped ?? true),
@@ -803,10 +988,13 @@ export async function savePlayerProgress(save: PlayerSaveData): Promise<void> {
     userId: user.uid,
     displayName: cleanName,
     level,
-    starterSets,
-    kings1Sets,
-    kings2Sets,
+    warpScrolls,
+    setCounts,
+    starterSets: setCounts.lv1,
+    kings1Sets: setCounts.lv20,
+    kings2Sets: setCounts.lv30,
     pieceCounts,
+    gearUpgradeLevels,
     equippedGear,
     equippedSet,
     isTransformed: payload.isTransformed,
@@ -831,7 +1019,7 @@ export async function savePlayerProgress(save: PlayerSaveData): Promise<void> {
 
 const PRELOAD_IMAGE_URLS = [
   '/src/assets/images/aetherknight_hero_bg_1796748597484.jpg',
-  '/src/assets/images/aetherknight_logo_1796748595418.jpg',
+  '/ui/home-logo.webp',
   MAP_SCENE_IMAGES.village,
   MAP_SCENE_IMAGES.heaven_forest,
   MAP_SCENE_IMAGES.demon_cave,
@@ -855,9 +1043,15 @@ const PRELOAD_IMAGE_URLS = [
   '/ui/drops/gold-coin.webp',
   '/ui/drops/hp-potion.webp',
   '/ui/drops/exp-potion.webp',
+  '/ui/drops/warp-scroll.webp',
   '/ui/drops/ancient-key.webp',
   '/ui/drops/magic-gem.webp',
   '/ui/drops/magic-scroll.webp',
+  '/ui/drops/crystal-seal-ore.webp',
+  '/ui/drops/upgrade-stone-normal.webp',
+  '/ui/drops/upgrade-stone-high.webp',
+  '/ui/drops/upgrade-stone-super.webp',
+  '/ui/drops/mining-gloves.webp',
   '/ui/gear-btn.webp',
   '/ui/menu-bag.webp',
   '/ui/menu-knight.webp',
@@ -889,59 +1083,93 @@ const PRELOAD_IMAGE_URLS = [
   '/ui/skills/seraph_bow_2.webp',
   '/ui/skills/seraph_bow_3.webp',
   '/ui/skills/seraph_bow_4.webp',
-  '/ui/sets/starter_helm.webp',
-  '/ui/sets/starter_armor.webp',
-  '/ui/sets/starter_arms.webp',
-  '/ui/sets/starter_boots.webp',
+  '/ui/sets/lv1_helm.webp',
+  '/ui/sets/lv1_armor.webp',
+  '/ui/sets/lv1_arms.webp',
+  '/ui/sets/lv1_boots.webp',
+  '/ui/sets/lv10_helm.webp',
+  '/ui/sets/lv10_armor.webp',
+  '/ui/sets/lv10_arms.webp',
+  '/ui/sets/lv10_boots.webp',
+  '/ui/sets/lv20_helm.webp',
+  '/ui/sets/lv20_armor.webp',
+  '/ui/sets/lv20_arms.webp',
+  '/ui/sets/lv20_boots.webp',
+  '/ui/sets/lv30_helm.webp',
+  '/ui/sets/lv30_armor.webp',
+  '/ui/sets/lv30_arms.webp',
+  '/ui/sets/lv30_boots.webp',
+  '/ui/sets/lv40_helm.webp',
+  '/ui/sets/lv40_armor.webp',
+  '/ui/sets/lv40_arms.webp',
+  '/ui/sets/lv40_boots.webp',
+  '/ui/sets/lv50_helm.webp',
+  '/ui/sets/lv50_armor.webp',
+  '/ui/sets/lv50_arms.webp',
+  '/ui/sets/lv50_boots.webp',
   '/ui/sets/starter_ring.webp',
   '/ui/sets/starter_neck.webp',
   '/ui/sets/starter_sword.webp',
   '/ui/sets/starter_bow.webp',
-  '/ui/sets/kings1_helm.webp',
-  '/ui/sets/kings1_armor.webp',
-  '/ui/sets/kings1_arms.webp',
-  '/ui/sets/kings1_boots.webp',
   '/ui/sets/kings1_ring.webp',
   '/ui/sets/kings1_neck.webp',
   '/ui/sets/kings1_sword.webp',
   '/ui/sets/kings1_bow.webp',
-  '/ui/sets/kings2_helm.webp',
-  '/ui/sets/kings2_armor.webp',
-  '/ui/sets/kings2_arms.webp',
-  '/ui/sets/kings2_boots.webp',
   '/ui/sets/kings2_ring.webp',
   '/ui/sets/kings2_neck.webp',
   '/ui/sets/kings2_sword.webp',
   '/ui/sets/kings2_bow.webp',
 ];
 
-function decodeImageUrl(src: string): Promise<void> {
+async function decodeImageUrl(src: string, forceReload = false): Promise<void> {
+  if (forceReload) {
+    try {
+      await fetch(src, { cache: 'reload' });
+    } catch {
+      // Fall back to regular image decode if network reload fails
+    }
+  }
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(finish, 6000);
     const img = new Image();
     img.onload = () => {
       if (typeof img.decode === 'function') {
-        img.decode().catch(() => {}).finally(resolve);
+        img.decode().catch(() => {}).finally(finish);
       } else {
-        resolve();
+        finish();
       }
     };
-    img.onerror = () => resolve();
+    img.onerror = finish;
     img.src = src;
   });
 }
 
 export async function preloadUiAndMediaAssets(
-  onProgress?: (pct: number, label: string) => void,
+  onProgress?: (pct: number, label: string, done?: number, total?: number) => void,
+  forceReload = false,
 ): Promise<void> {
   let done = 0;
+  let cursor = 0;
   const total = PRELOAD_IMAGE_URLS.length;
-  onProgress?.(46, 'กำลังดึงไฟล์กราฟิกฉากแผนที่และไอคอนสกิล...');
-  await Promise.all(
-    PRELOAD_IMAGE_URLS.map(async (url) => {
-      await decodeImageUrl(url);
+  const concurrency = 6;
+  onProgress?.(46, `กำลังโหลดกราฟิก UI และไอคอน (${done}/${total})...`, done, total);
+
+  const worker = async () => {
+    while (cursor < total) {
+      const url = PRELOAD_IMAGE_URLS[cursor++];
+      await decodeImageUrl(url, forceReload);
       done++;
       const pct = 46 + Math.round((done / total) * 26);
-      onProgress?.(pct, 'กำลังดึงไฟล์กราฟิกฉากแผนที่และไอคอนสกิล...');
-    }),
-  );
+      onProgress?.(pct, `กำลังโหลดกราฟิก UI และไอคอน (${done}/${total})...`, done, total);
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, total) }, () => worker()));
 }

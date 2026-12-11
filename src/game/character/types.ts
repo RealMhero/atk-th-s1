@@ -54,8 +54,11 @@ export interface CharacterRig {
   capeLower: THREE.Group;
   swordGroup: THREE.Group;
   leftSwordGroup: THREE.Group;
+  sSwordMount: THREE.Group;
+  leftSeraphSwordMount: THREE.Group;
   shieldGroup: THREE.Group;
   bowGroup: THREE.Group;
+  seraphBowMount: THREE.Group;
   bowGripAuraGroup: THREE.Group;
   bowGripRingMesh: THREE.Mesh;
   quiverGroup: THREE.Group;
@@ -77,7 +80,19 @@ export interface CharacterRig {
   auraRuneMesh: THREE.Mesh;
   transformBeamMesh: THREE.Mesh;
   auraParticles: THREE.Points;
-  auraLight: THREE.PointLight;
+  upgradeSwordAuraGroup: THREE.Group;
+  upgradeBowAuraGroup: THREE.Group;
+  handLightningRightGroup: THREE.Group;
+  handLightningLeftGroup: THREE.Group;
+  baseSwordLightningGroup: THREE.Group;
+  baseBowLightningGroup: THREE.Group;
+  butterflyRoot: THREE.Group;
+  butterflyMotion: THREE.Group;
+  butterflyLeftWing: THREE.Group;
+  butterflyRightWing: THREE.Group;
+  butterflyWhiteAura: THREE.Mesh;
+  butterflyOrangeAura: THREE.Mesh;
+  butterflyMotes: THREE.Points;
 }
 
 export interface LightningRibbonSlot {
@@ -116,12 +131,21 @@ export interface CharacterBuildResult {
   rig: CharacterRig;
   baseSwordMeshes: THREE.Object3D[];
   seraphicSwordMeshes: THREE.Object3D[];
+  seraphicProceduralSwordMeshes: THREE.Object3D[];
   baseBowMeshes: THREE.Object3D[];
   seraphicBowMeshes: THREE.Object3D[];
+  seraphicProceduralBowMeshes: THREE.Object3D[];
   lightningRibbons: LightningRibbonSlot[];
   circleLightningRibbons: CircleLightningSlot[];
+  handLightningRightSlots: CircleLightningSlot[];
+  handLightningLeftSlots: CircleLightningSlot[];
+  baseSwordLightningSlots: LightningRibbonSlot[];
+  baseBowLightningSlots: CircleLightningSlot[];
   bladeAuraMat: THREE.ShaderMaterial;
+  upgradeSwordAuraMat: THREE.ShaderMaterial;
+  upgradeBowAuraMat: THREE.ShaderMaterial;
   gripRingMat: THREE.ShaderMaterial;
+  baseBowRingMat: THREE.ShaderMaterial;
   bowStringMat: THREE.MeshStandardMaterial;
   weaponMaterials: WeaponMaterialPaletteRefs;
   featherWindUniforms: {
@@ -132,6 +156,7 @@ export interface CharacterBuildResult {
   auraParticleRadii: Float32Array;
   auraParticleSpeeds: Float32Array;
   auraParticlePositions: Float32Array;
+  butterflyMotePositions: Float32Array;
   slashCrescentGeo: THREE.BufferGeometry;
   spinCrescentGeo: THREE.BufferGeometry;
   disposables: Array<{ dispose: () => void }>;

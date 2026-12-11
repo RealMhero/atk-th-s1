@@ -42,7 +42,7 @@ export interface ArrowImpactCallbacks {
   getSurfaceHeight: (x: number, z: number, curY?: number) => number;
   spawnSparks: (origin: THREE.Vector3, dir: THREE.Vector3, count?: number, tintHex?: number) => void;
   onMonsterHit: (monster: DemonMonster, damage: number, hitPos: THREE.Vector3, dir: THREE.Vector3) => void;
-  onCrystalHit: (crystal: InteractiveCrystal, hitPos: THREE.Vector3, dir: THREE.Vector3) => void;
+  onCrystalHit?: (crystal: InteractiveCrystal, hitPos: THREE.Vector3, dir: THREE.Vector3) => void;
   onVolleyGroundHit?: (hitPos: THREE.Vector3) => void;
   onVisualVolleyImpact?: (hitPos: THREE.Vector3) => void;
   onLightningArc?: (from: THREE.Vector3, to: THREE.Vector3, isGiant: boolean) => void;
@@ -128,7 +128,6 @@ export class ArrowProjectileManager {
   private scene: THREE.Scene;
   private activeArrows: ActiveArrow[] = [];
   private arrowPool: Array<{ group: THREE.Group; trailMesh: THREE.Mesh; ringMesh: THREE.Mesh }> = [];
-  private arrowLight: THREE.PointLight;
   private quality: QualityLevel = 'high';
   private elapsed = 0;
 
@@ -150,11 +149,6 @@ export class ArrowProjectileManager {
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
-
-    // Arrow dynamic light (tracks lead flying arrow without exceeding shadow caster cap)
-    this.arrowLight = new THREE.PointLight(0x7ef9ff, 0, 10, 2);
-    this.arrowLight.castShadow = false;
-    this.scene.add(this.arrowLight);
 
     // Sculpted 3D Fantasy Arrow Components oriented along +Z
     this.shaftGeo = new THREE.CylinderGeometry(0.011, 0.013, 0.86, 8);
@@ -528,44 +522,7 @@ export class ArrowProjectileManager {
         }
       }
 
-      // 2. Check Mana Crystal collision via swept segment distance
-      if (!hit && !a.isSkyShot) {
-        const crRadiusSq = a.hitRadius * a.hitRadius;
-        for (let cIdx = 0; cIdx < crystals.length; cIdx++) {
-          const cr = crystals[cIdx];
-          const distSq = closestPointOnSegmentSq(
-            a.prevPos.x,
-            a.prevPos.y,
-            a.prevPos.z,
-            a.pos.x,
-            a.pos.y,
-            a.pos.z,
-            cr.position.x,
-            cr.position.y + 0.65,
-            cr.position.z,
-            0.85,
-          );
-          if (distSq <= crRadiusSq) {
-            if (!a.visualOnly) {
-              callbacks.onCrystalHit(cr, a.pos, _tmpForward);
-            } else {
-              cr.hitFlash = Math.max(cr.hitFlash, 0.85);
-            }
-            callbacks.spawnSparks(a.pos, _tmpForward, 20, 0x67e8f9);
-            if (a.isVolley || a.isLightning) {
-              if (!a.visualOnly) {
-                callbacks.onVolleyGroundHit?.(a.pos);
-              } else {
-                callbacks.onVisualVolleyImpact?.(a.pos);
-              }
-            }
-            hit = true;
-            break;
-          }
-        }
-      }
-
-      // 3. Check ground / lifetime expiry (sampled at pos & midpoint)
+      // 2. Check ground / lifetime expiry (sampled at pos & midpoint)
       const groundY = callbacks.getSurfaceHeight(a.pos.x, a.pos.z, a.pos.y);
       const midGroundY = callbacks.getSurfaceHeight((a.prevPos.x + a.pos.x) * 0.5, (a.prevPos.z + a.pos.z) * 0.5, a.pos.y);
       const hitFloor = !a.isSkyShot && (a.pos.y <= groundY + 0.05 || (a.prevPos.y + a.pos.y) * 0.5 <= midGroundY + 0.03);
@@ -592,13 +549,6 @@ export class ArrowProjectileManager {
         this.activeArrows.splice(i, 1);
       }
     }
-
-    if (leadArrowPos) {
-      this.arrowLight.position.copy(leadArrowPos);
-      this.arrowLight.intensity = 5.5;
-    } else {
-      this.arrowLight.intensity = THREE.MathUtils.damp(this.arrowLight.intensity, 0, 18, dt);
-    }
   }
 
   public dispose(): void {
@@ -607,7 +557,6 @@ export class ArrowProjectileManager {
     }
     this.activeArrows.length = 0;
     this.arrowPool.length = 0;
-    this.scene.remove(this.arrowLight);
     this.disposables.forEach((d) => d.dispose());
   }
 }

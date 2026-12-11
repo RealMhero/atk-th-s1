@@ -1,18 +1,19 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { GameHUD, type PortalTransitionState } from './components/GameHUD';
-import { HomeScreen } from './components/HomeScreen';
+import { BlacksmithModal } from './components/hud/BlacksmithModal';
+import { type CloudSaveStatus, HomeScreen, type PatchTelemetry } from './components/HomeScreen';
 import {
   auth,
   checkFirebaseAuthDomain,
   type FirebaseAuthDomainStatus,
   formatFirebaseAuthError,
   formatFirestoreSaveError,
-  isFirebasePermissionError,
   registerWithEmail,
   signInWithEmail,
   signInWithGoogle,
   signOutAccount,
+  testConnection,
   USE_REALTIME_DATABASE,
 } from './firebase/client';
 import {
@@ -20,26 +21,45 @@ import {
   getLocalOrInitialPlayerSave,
   loadWorldMapForPortal,
   type MapLoadSource,
+  preloadAllWorldMaps,
   preloadUiAndMediaAssets,
-  preloadWorldMap,
   publishAllWorldMapsToFirebase,
   savePlayerProgress,
   subscribeToPlayerSave,
   subscribeToRtdbConnection,
   subscribeToWorldMap,
+  writeLocalPlayerSave,
 } from './firebase/mapService';
+import {
+  ALL_PRELOAD_MODEL_URLS,
+  type AssetFetchMeta,
+  bytesToMb,
+  hasPatchFirstDownloadCompleted,
+  inspectPatchCacheSummary,
+  markPatchFirstDownloadCompleted,
+  ModelByteProgressTracker,
+  preparePatchCacheForVersion,
+  TOTAL_KNOWN_MODEL_BYTES,
+} from './game/assetDownloader';
+import { preloadBlacksmithNpcModel } from './game/blacksmithNpc';
+import { preloadCharacterGlbModels } from './game/character/glbModels';
+import { preloadVillageGuardModel } from './game/villageGuard';
+import { preloadVillageNpcModels } from './game/villageNpcs';
+import { preloadAllMonsterGlbModels } from './game/monsterGlbModels';
+import { preloadTreeGlbModel } from './game/world/treeModel';
 import type { WeaponMode } from './game/character';
 import { type BagItemId, DEFAULT_INVENTORY } from './game/inventory';
 import {
   type AtmosphereMode,
   type CameraPreset,
+  type ExtractStonesResult,
   FantasyGameEngine,
   type HudSnapshot,
+  type UpgradeGearResult,
 } from './game/GameEngine';
 import {
   ACTIVE_MAP_ID,
   getFallbackWorldMap,
-  isAdminEmail,
   type PlayerSaveData,
   type PortalDef,
   VILLAGE_MAP_ID,
@@ -57,9 +77,12 @@ import { RotateCw, Smartphone } from 'lucide-react';
 import type { ChatChannel, ChatMessage } from './shared/multiplayer';
 import {
   type ArmorSetTier,
+  createInitialPieceCounts,
+  createInitialUpgradeLevels,
   DEFAULT_EQUIPPED_GEAR,
   type GearPieceSlot,
   type GearSlotTier,
+  type UpgradeStoneType,
 } from './game/progression';
 import type { SkillSlot } from './game/skills';
 
@@ -96,7 +119,7 @@ const INITIAL_HUD: HudSnapshot = {
     maxHp: 1,
     distanceM: 0,
     isBoss: false,
-    kind: 'lv3_leopard',
+    kind: 'lv3_deer',
   },
   hasLockedTarget: false,
   autoAttackActive: false,
@@ -105,8 +128,10 @@ const INITIAL_HUD: HudSnapshot = {
   comboStep: 0,
   weaponMode: 'sword',
   armorEquipped: true,
-  equippedSet: 'starter',
+  equippedSet: 'lv1',
   equippedGear: { ...DEFAULT_EQUIPPED_GEAR },
+  weaponUpgradeTier: 0,
+  armorButterflyTier: 0,
   recentLootPopup: null,
   isAirborne: false,
   isSliding: false,
@@ -123,7 +148,25 @@ const INITIAL_HUD: HudSnapshot = {
   currentMapId: ACTIVE_MAP_ID,
   currentMapName: getFallbackWorldMap(ACTIVE_MAP_ID).name,
   nearbyPortal: null,
-  inventory: { ...DEFAULT_INVENTORY },
+  nearbyBlacksmith: false,
+  nearbyShopNpc: false,
+  mining: {
+    nearbyOreId: null,
+    nearbyOreName: null,
+    active: false,
+    autoMode: false,
+    progress: 0,
+    durationSec: 5,
+    hasActiveGlove: false,
+    gloveDurability: 0,
+    toast: null,
+  },
+  inventory: {
+    ...DEFAULT_INVENTORY,
+    setCounts: { ...DEFAULT_INVENTORY.setCounts },
+    pieceCounts: createInitialPieceCounts(1),
+    gearUpgradeLevels: createInitialUpgradeLevels(),
+  },
   onlineCount: 1,
   wsConnected: false,
   perf: {
@@ -174,12 +217,9 @@ const yieldToBrowserFrame = () =>
 export function App() {
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<FantasyGameEngine | null>(null);
-  const userRef = useRef<User | null>(null);
-  const screenRef = useRef<'home' | 'playing'>('home');
-  const mapSourceRef = useRef<MapLoadSource | null>(null);
-  const autoSeededRef = useRef(false);
   const mapWarpBusyRef = useRef(false);
   const appliedSaveUidRef = useRef<string | null>(null);
+  const forceRepatchRef = useRef(false);
   const lastSavedDigestRef = useRef('');
   const lastSaveWriteMsRef = useRef(0);
   const autoFsAttemptedRef = useRef(false);
@@ -199,20 +239,45 @@ export function App() {
     posZ: 14,
   });
 
+  const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authDomainStatus, setAuthDomainStatus] = useState<FirebaseAuthDomainStatus | null>(null);
+  const [saveStatus, setSaveStatus] = useState<CloudSaveStatus>('idle');
+  const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
+  const [saveErrorMessage, setSaveErrorMessage] = useState<string | null>(null);
+  const [publishingMap, setPublishingMap] = useState(false);
+  const [publishResult, setPublishResult] = useState<string | null>(null);
+
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [screen, setScreen] = useState<'home' | 'playing'>('home');
   const [mapData, setMapData] = useState<WorldMapData | null>(null);
   const [mapSource, setMapSource] = useState<MapLoadSource | null>(null);
-  const [preloadPct, setPreloadPct] = useState(8);
-  const [preloadLabel, setPreloadLabel] = useState('กำลังเชื่อมต่อข้อมูลแผนที่จาก Firebase...');
+  const [preloadPct, setPreloadPct] = useState(0);
+  const [preloadLabel, setPreloadLabel] = useState('กำลังตรวจสอบบัญชี Firebase...');
+  const [preloadLoadedMb, setPreloadLoadedMb] = useState(0);
+  const [preloadTotalMb, setPreloadTotalMb] = useState(() => bytesToMb(TOTAL_KNOWN_MODEL_BYTES));
+  const [patchTelemetry, setPatchTelemetry] = useState<PatchTelemetry>(() => ({
+    activeFileLabel: null,
+    completedFiles: 0,
+    totalFiles: ALL_PRELOAD_MODEL_URLS.length,
+    speedMbps: 0,
+    isCachedMode: hasPatchFirstDownloadCompleted(),
+    isOverwriteMode: false,
+    cacheHits: 0,
+    networkFiles: 0,
+  }));
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [bootRetryKey, setBootRetryKey] = useState(0);
   const [engineReady, setEngineReady] = useState(false);
 
-  const [user, setUser] = useState<User | null>(null);
-  const [authBusy, setAuthBusy] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [syncBusy, setSyncBusy] = useState(false);
-  const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
   const [playerSave, setPlayerSave] = useState<PlayerSaveData | null>(null);
+  const playerSaveRef = useRef<PlayerSaveData | null>(null);
+  useEffect(() => {
+    playerSaveRef.current = playerSave;
+  }, [playerSave]);
+
   const [portalTransition, setPortalTransition] = useState<PortalTransitionState>(
     IDLE_PORTAL_TRANSITION,
   );
@@ -236,37 +301,31 @@ export function App() {
   });
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [portraitBlocked, setPortraitBlocked] = useState(false);
-  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
-  const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
-  const [saveError, setSaveError] = useState<string | null>(null);
-  const [authDomainStatus, setAuthDomainStatus] = useState<FirebaseAuthDomainStatus | null>(null);
   const [mapPreparing, setMapPreparing] = useState(false);
-  const [dbPermissionBlocked, setDbPermissionBlocked] = useState(false);
-  const [rtdbConnected, setRtdbConnected] = useState(false);
-
-  useEffect(() => {
-    screenRef.current = screen;
-  }, [screen]);
-
-  useEffect(() => {
-    mapSourceRef.current = mapSource;
-  }, [mapSource]);
+  const [blacksmithOpen, setBlacksmithOpen] = useState(false);
+  const [shopOpenCounter, setShopOpenCounter] = useState(0);
 
   useEffect(() => {
     armorEquippedRef.current = hud.armorEquipped;
   }, [hud.armorEquipped]);
 
+  // Verify Firebase connection & authorized domain status once at startup
   useEffect(() => {
-    let cancelled = false;
-    void checkFirebaseAuthDomain().then((status) => {
-      if (!cancelled) setAuthDomainStatus(status);
-    });
-    return () => {
-      cancelled = true;
-    };
+    void testConnection();
+    void checkFirebaseAuthDomain().then(setAuthDomainStatus);
   }, []);
 
-  // Persist per-user UI/camera/audio/graphics preferences locally and keep prefsRef fresh
+  // Optional RTDB connection monitor if configured
+  useEffect(() => {
+    if (!USE_REALTIME_DATABASE) return;
+    return subscribeToRtdbConnection((connected) => {
+      if (!connected) {
+        setSaveStatus((prev) => (prev === 'saved' ? 'idle' : prev));
+      }
+    });
+  }, []);
+
+  // Persist UI/camera/audio/graphics preferences locally and keep prefsRef fresh
   useEffect(() => {
     const nextPrefs: PlayerPreferences = {
       cameraPreset,
@@ -279,46 +338,112 @@ export function App() {
       showProfiler: settings.showProfiler,
     };
     prefsRef.current = nextPrefs;
-    if (!user) return;
-    savePlayerPreferences(user.uid, nextPrefs);
-  }, [user, cameraPreset, atmosphere, muted, settings]);
-
-  const flushPlayerProgress = useCallback(async (force = false): Promise<boolean> => {
-    const activeUser = userRef.current;
-    const engine = engineRef.current;
-    if (!activeUser || !engine) return false;
-
-    const snap = engine.getPlayerSaveSnapshot(
-      activeUser.uid,
-      activeUser.displayName || activeUser.email?.split('@')[0] || 'Knight',
-      prefsRef.current,
-    );
-
-    const gearDigest = JSON.stringify(snap.equippedGear ?? {});
-    const piecesDigest = JSON.stringify(snap.pieceCounts ?? {});
-    const prefsDigest = JSON.stringify(snap.preferences ?? {});
-    const digest = `${snap.displayName}|${snap.level}|${snap.exp}|${snap.monstersSlain}|${snap.bossesSlain}|${snap.manaHits}|${snap.highestDamage}|${snap.gold}|${snap.hpPotions}|${snap.expPotions}|${snap.divineElixirs}|${snap.manaShards}|${snap.ancientKeys}|${snap.magicScrolls}|${snap.beastTrophies}|${snap.bossCores}|${snap.starterSets}|${snap.kings1Sets}|${snap.kings2Sets}|${snap.equippedSet}|${snap.armorEquipped}|${snap.weaponMode}|${snap.isTransformed ? 1 : 0}|${prefsDigest}|${gearDigest}|${piecesDigest}|${snap.lastMapId}|${snap.lastPosX}|${snap.lastPosZ}|${snap.lastYaw}|${snap.playerHp}`;
-    if (!force && digest === lastSavedDigestRef.current) return true;
-
-    const now = Date.now();
-    const prev = lastSavedCountersRef.current;
-    const movedDist = Math.hypot(snap.lastPosX - prev.posX, snap.lastPosZ - prev.posZ);
-    const majorMilestone =
-      force ||
-      snap.level > prev.level ||
-      snap.bossesSlain > prev.bossesSlain ||
-      snap.lastMapId !== prev.mapId ||
-      snap.playerHp <= 0;
-
-    if (!majorMilestone && now - lastSaveWriteMsRef.current < (movedDist >= 4 ? 5000 : 8000)) {
-      return false;
+    if (user?.uid) {
+      savePlayerPreferences(user.uid, nextPrefs);
     }
+  }, [cameraPreset, atmosphere, muted, settings, user?.uid]);
 
-    lastSaveWriteMsRef.current = now;
-    setSaveStatus('saving');
-    setSaveError(null);
-    try {
-      await savePlayerProgress(snap);
+  // Firebase Auth listener & Cloud playerSaves/{uid} hydration
+  useEffect(() => {
+    let unsubSave: (() => void) | null = null;
+    let activeUid: string | null = null;
+
+    const unsubAuth = onAuthStateChanged(auth, (nextUser) => {
+      unsubSave?.();
+      unsubSave = null;
+
+      setUser(nextUser);
+      setAuthLoading(false);
+      setAuthError(null);
+
+      if (!nextUser) {
+        activeUid = null;
+        appliedSaveUidRef.current = null;
+        lastSavedDigestRef.current = '';
+        setPlayerSave(null);
+        setSaveStatus('idle');
+        setSaveErrorMessage(null);
+        setScreen('home');
+        setEngineReady(false);
+        setPreloadPct(0);
+        setPreloadLabel('กรุณาเข้าสู่ระบบ Firebase ก่อนโหลดแพทช์');
+        engineRef.current?.dispose();
+        engineRef.current = null;
+        return;
+      }
+
+      activeUid = nextUser.uid;
+      const localDraft = getLocalOrInitialPlayerSave(nextUser);
+      setPlayerSave(localDraft);
+
+      void ensureInitialPlayerSave(nextUser)
+        .then((cloudSave) => {
+          if (activeUid !== nextUser.uid) return;
+          setPlayerSave(cloudSave);
+          setSaveStatus('saved');
+          setLastSavedAt(Date.now());
+          setSaveErrorMessage(null);
+        })
+        .catch((err) => {
+          if (activeUid !== nextUser.uid) return;
+          setSaveStatus('error');
+          setSaveErrorMessage(formatFirestoreSaveError(err, 'ไม่สามารถโหลดเซฟจาก Firebase'));
+        });
+
+      unsubSave = subscribeToPlayerSave(nextUser, (remoteSave) => {
+        if (activeUid !== nextUser.uid) return;
+        setPlayerSave(remoteSave);
+        setSaveStatus('saved');
+        setLastSavedAt(Date.now());
+        setSaveErrorMessage(null);
+      });
+    });
+
+    return () => {
+      unsubSave?.();
+      unsubAuth();
+    };
+  }, []);
+
+  const flushPlayerProgress = useCallback(
+    async (force = false): Promise<boolean> => {
+      const activeUser = auth.currentUser;
+      const engine = engineRef.current;
+      if (!activeUser || !engine) return false;
+
+      const fallbackName =
+        playerSaveRef.current?.displayName || activeUser.displayName || 'อัศวินแห่งเอเธอร์';
+      const snap = engine.getPlayerSaveSnapshot(
+        activeUser.uid,
+        fallbackName,
+        prefsRef.current,
+      );
+
+      const gearDigest = JSON.stringify(snap.equippedGear ?? {});
+      const setsDigest = JSON.stringify(snap.setCounts ?? {});
+      const piecesDigest = JSON.stringify(snap.pieceCounts ?? {});
+      const upgradesDigest = JSON.stringify(snap.gearUpgradeLevels ?? {});
+      const prefsDigest = JSON.stringify(snap.preferences ?? {});
+      const digest = `${snap.displayName}|${snap.level}|${snap.exp}|${snap.monstersSlain}|${snap.bossesSlain}|${snap.manaHits}|${snap.highestDamage}|${snap.gold}|${snap.hpPotions}|${snap.expPotions}|${snap.divineElixirs}|${snap.warpScrolls}|${snap.manaShards}|${snap.ancientKeys}|${snap.magicScrolls}|${snap.beastTrophies}|${snap.bossCores}|${snap.crystalSeals}|${snap.upgradeStonesNormal}|${snap.upgradeStonesHigh}|${snap.upgradeStonesSuper}|${snap.miningGloves}|${snap.miningGloveDurability}|${setsDigest}|${snap.equippedSet}|${snap.armorEquipped}|${snap.weaponMode}|${snap.isTransformed ? 1 : 0}|${prefsDigest}|${gearDigest}|${piecesDigest}|${upgradesDigest}|${snap.lastMapId}|${snap.lastPosX}|${snap.lastPosZ}|${snap.lastYaw}|${snap.playerHp}`;
+      if (!force && digest === lastSavedDigestRef.current) return true;
+
+      const now = Date.now();
+      const prev = lastSavedCountersRef.current;
+      const movedDist = Math.hypot(snap.lastPosX - prev.posX, snap.lastPosZ - prev.posZ);
+      const majorMilestone =
+        force ||
+        snap.level > prev.level ||
+        snap.bossesSlain > prev.bossesSlain ||
+        snap.lastMapId !== prev.mapId ||
+        snap.playerHp <= 0;
+
+      if (!majorMilestone && now - lastSaveWriteMsRef.current < (movedDist >= 4 ? 3000 : 6000)) {
+        return false;
+      }
+
+      lastSaveWriteMsRef.current = now;
+      writeLocalPlayerSave(snap);
+      setPlayerSave(snap);
       lastSavedDigestRef.current = digest;
       lastSavedCountersRef.current = {
         level: snap.level,
@@ -328,42 +453,272 @@ export function App() {
         posX: snap.lastPosX,
         posZ: snap.lastPosZ,
       };
-      setSaveStatus('saved');
-      setDbPermissionBlocked(false);
-      setLastSavedAt(Date.now());
-      return true;
+
+      setSaveStatus('saving');
+      try {
+        await savePlayerProgress(snap);
+        setSaveStatus('saved');
+        setLastSavedAt(Date.now());
+        setSaveErrorMessage(null);
+        return true;
+      } catch (err) {
+        setSaveStatus('error');
+        setSaveErrorMessage(formatFirestoreSaveError(err, 'ซิงค์เซฟขึ้น Firebase ไม่สำเร็จ'));
+        return false;
+      }
+    },
+    [],
+  );
+
+  const handleSignInGoogle = useCallback(async () => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      await signInWithGoogle();
     } catch (err) {
-      lastSavedDigestRef.current = '';
-      setSaveStatus('error');
-      setDbPermissionBlocked(isFirebasePermissionError(err));
-      setSaveError(formatFirestoreSaveError(err, 'ไม่สามารถบันทึกข้อมูลขึ้น Firebase ได้'));
-      return false;
+      setAuthError(formatFirebaseAuthError(err));
+    } finally {
+      setAuthBusy(false);
     }
   }, []);
 
-  // Preload World Map & UI Media + Boot 3D Engine Asynchronously
+  const handleSignInEmail = useCallback(async (email: string, password: string) => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      await signInWithEmail(email, password);
+    } catch (err) {
+      setAuthError(formatFirebaseAuthError(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const handleRegisterEmail = useCallback(
+    async (email: string, password: string, displayName: string) => {
+      setAuthBusy(true);
+      setAuthError(null);
+      try {
+        await registerWithEmail(email, password, displayName);
+      } catch (err) {
+        setAuthError(formatFirebaseAuthError(err));
+      } finally {
+        setAuthBusy(false);
+      }
+    },
+    [],
+  );
+
+  const handleSignOut = useCallback(async () => {
+    setAuthBusy(true);
+    try {
+      await flushPlayerProgress(true);
+      await signOutAccount();
+    } catch (err) {
+      setAuthError(formatFirebaseAuthError(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  }, [flushPlayerProgress]);
+
+  const handleSyncSaveNow = useCallback(async () => {
+    if (engineRef.current) {
+      await flushPlayerProgress(true);
+    } else if (user) {
+      setSaveStatus('saving');
+      try {
+        const refreshed = await ensureInitialPlayerSave(user);
+        setPlayerSave(refreshed);
+        setSaveStatus('saved');
+        setLastSavedAt(Date.now());
+        setSaveErrorMessage(null);
+      } catch (err) {
+        setSaveStatus('error');
+        setSaveErrorMessage(formatFirestoreSaveError(err, 'ไม่สามารถซิงค์เซฟได้'));
+      }
+    }
+  }, [flushPlayerProgress, user]);
+
+  const handlePublishMap = useCallback(async () => {
+    setPublishingMap(true);
+    setPublishResult(null);
+    try {
+      const published = await publishAllWorldMapsToFirebase();
+      setPublishResult(`อัปโหลดครบ ${published.length} แมพแล้ว`);
+    } catch (err) {
+      setPublishResult(formatFirestoreSaveError(err, 'อัปโหลดแมพไม่สำเร็จ'));
+    } finally {
+      setPublishingMap(false);
+    }
+  }, []);
+
+  const handleRetryBoot = useCallback(() => {
+    setBootError(null);
+    setEngineReady(false);
+    setPreloadPct(2);
+    setPreloadLoadedMb(0);
+    setPreloadLabel('กำลังเริ่มต้นโหลดแพทช์ใหม่อีกครั้ง...');
+    setBootRetryKey((k) => k + 1);
+  }, []);
+
+  const handleForceRepatch = useCallback(() => {
+    forceRepatchRef.current = true;
+    appliedSaveUidRef.current = null;
+    setBootError(null);
+    setEngineReady(false);
+    setPreloadPct(2);
+    setPreloadLoadedMb(0);
+    setPreloadLabel('กำลังล้างแคชเก่าและอัพเดทแพทช์ทับไฟล์เดิม 100%...');
+    setBootRetryKey((k) => k + 1);
+  }, []);
+
+  // Post-Login Patch Download & 100% Overwrite -> Build 3D World Ready on HomeScreen
   useEffect(() => {
+    if (!user?.uid) return;
     let cancelled = false;
 
     const boot = async () => {
       try {
-        const preloaded = await preloadWorldMap(ACTIVE_MAP_ID, (pct, label) => {
-          if (!cancelled) {
-            setPreloadPct(pct);
-            setPreloadLabel(label);
-          }
-        });
+        setBootError(null);
+        setEngineReady(false);
+        setPreloadPct(2);
+        setPreloadLabel('กำลังตรวจสอบเวอร์ชันแพทช์และแคชไฟล์เกม...');
+
+        const forceRepatch = forceRepatchRef.current;
+        forceRepatchRef.current = false;
+        const { isOverwriteUpdate: isOverwrite } = await preparePatchCacheForVersion(forceRepatch);
         if (cancelled) return;
+
+        const saveSnapshot = playerSaveRef.current;
+        const startMapId =
+          saveSnapshot && saveSnapshot.playerHp <= 0
+            ? VILLAGE_MAP_ID
+            : saveSnapshot?.lastMapId || VILLAGE_MAP_ID;
+
+        const cacheSummary = await inspectPatchCacheSummary();
+        if (cancelled) return;
+
+        const tracker = new ModelByteProgressTracker(ALL_PRELOAD_MODEL_URLS);
+        let highestPct = 2;
+        let activeStageLabel = isOverwrite
+          ? 'พบแพทช์ใหม่ · กำลังดาวน์โหลดทับไฟล์เดิม 100%...'
+          : cacheSummary.allCached
+            ? 'ตรวจพบแคชแพทช์ล่าสุดในเครื่อง กำลังโหลดจากแคช...'
+            : 'กำลังดาวน์โหลดไฟล์แพทช์และโมเดล 3D เข้าเครื่อง...';
+        let lastUiFlushAt = 0;
+
+        const flushProgress = (force = false) => {
+          if (cancelled) return;
+          const now = performance.now();
+          if (!force && now - lastUiFlushAt < 50) return;
+          lastUiFlushAt = now;
+          const snap = tracker.getSnapshot();
+          highestPct = Math.max(highestPct, Math.min(84, Math.round(3 + snap.fraction * 81)));
+          const cachedMode =
+            !isOverwrite && snap.networkFiles === 0 && (cacheSummary.allCached || snap.cacheHits > 0);
+          setPreloadLoadedMb(snap.loadedMb);
+          setPreloadTotalMb(snap.totalMb);
+          setPreloadPct(highestPct);
+          setPreloadLabel(activeStageLabel);
+          setPatchTelemetry({
+            activeFileLabel: snap.activeFileLabel,
+            completedFiles: snap.completedFiles,
+            totalFiles: snap.totalFiles,
+            speedMbps: snap.speedMbps,
+            isCachedMode: cachedMode,
+            isOverwriteMode: isOverwrite,
+            cacheHits: snap.cacheHits,
+            networkFiles: snap.networkFiles,
+          });
+        };
+
+        const onModelBytes = (
+          url: string,
+          loaded: number,
+          total: number,
+          meta?: AssetFetchMeta,
+        ) => {
+          tracker.update(url, loaded, total, meta);
+          flushProgress(false);
+        };
+
+        flushProgress(true);
+
+        const [preloaded] = await Promise.all([
+          preloadAllWorldMaps(startMapId, (done, total, mapName) => {
+            if (!cancelled) {
+              activeStageLabel = `โหลดข้อมูลแมพ "${mapName}" (${done}/${total})...`;
+              flushProgress(true);
+            }
+          }),
+          preloadUiAndMediaAssets((_pct, label) => {
+            if (!cancelled && tracker.getSnapshot().activeFileLabel === null) {
+              activeStageLabel = label;
+              flushProgress(false);
+            }
+          }, isOverwrite),
+          preloadCharacterGlbModels((_frac, label) => {
+            if (!cancelled) {
+              activeStageLabel = label;
+              flushProgress(true);
+            }
+          }, onModelBytes),
+          preloadBlacksmithNpcModel((_frac, label) => {
+            if (!cancelled) {
+              activeStageLabel = label;
+              flushProgress(true);
+            }
+          }, onModelBytes),
+          preloadVillageGuardModel((_frac, label) => {
+            if (!cancelled) {
+              activeStageLabel = label;
+              flushProgress(true);
+            }
+          }, onModelBytes),
+          preloadVillageNpcModels((_frac, label) => {
+            if (!cancelled) {
+              activeStageLabel = label;
+              flushProgress(true);
+            }
+          }, onModelBytes),
+          preloadTreeGlbModel((loaded, total, meta) =>
+            onModelBytes('/models/tonmai1-v1.glb', loaded, total, meta),
+          ),
+          preloadAllMonsterGlbModels(
+            onModelBytes,
+            (done, total, file) => {
+              if (!cancelled) {
+                activeStageLabel = `โหลดโมเดลมอนสเตอร์และบอส (${done}/${total}) · ${file}`;
+                flushProgress(true);
+              }
+            },
+            yieldToBrowserFrame,
+          ),
+        ]);
+
+        if (cancelled) return;
+        markPatchFirstDownloadCompleted();
         setMapData(preloaded.mapData);
         setMapSource(preloaded.source);
-
-        await preloadUiAndMediaAssets((pct, label) => {
-          if (!cancelled) {
-            setPreloadPct(pct);
-            setPreloadLabel(label);
-          }
+        const fullSnap = tracker.getSnapshot();
+        setPreloadLoadedMb(fullSnap.loadedMb);
+        setPreloadTotalMb(fullSnap.totalMb);
+        highestPct = Math.max(highestPct, 85);
+        setPreloadPct(highestPct);
+        setPreloadLabel(`กำลังประกอบโลก 3D "${preloaded.mapData.name}"...`);
+        setPatchTelemetry({
+          activeFileLabel: null,
+          completedFiles: fullSnap.completedFiles,
+          totalFiles: fullSnap.totalFiles,
+          speedMbps: 0,
+          isCachedMode:
+            !isOverwrite &&
+            fullSnap.networkFiles === 0 &&
+            (cacheSummary.allCached || fullSnap.cacheHits > 0),
+          isOverwriteMode: isOverwrite,
+          cacheHits: fullSnap.cacheHits,
+          networkFiles: fullSnap.networkFiles,
         });
-        if (cancelled) return;
 
         const host = canvasHostRef.current;
         if (!host) return;
@@ -372,9 +727,11 @@ export function App() {
           mapData: preloaded.mapData,
           initialPaused: true,
           yieldFrame: yieldToBrowserFrame,
-          onProgress: (pct, label) => {
+          onProgress: (rawEnginePct, label) => {
             if (!cancelled) {
-              setPreloadPct(pct);
+              const t = Math.min(1, Math.max(0, (rawEnginePct - 46) / 48));
+              highestPct = Math.max(highestPct, Math.min(99, Math.round(85 + t * 14)));
+              setPreloadPct(highestPct);
               setPreloadLabel(label);
             }
           },
@@ -390,10 +747,14 @@ export function App() {
         engine.setOnChatUpdate(setChatMessages);
         engineRef.current = engine;
         setPreloadPct(100);
-        setPreloadLabel(`พร้อมเข้าสู่โลก ${preloaded.mapData.name}`);
+        setPreloadLabel(`อัพเดทแพทช์เสร็จสมบูรณ์ 100% · พร้อมเข้าสู่โลก ${preloaded.mapData.name}`);
         setEngineReady(true);
       } catch (err) {
         console.error('Engine bootstrap error:', err);
+        if (!cancelled) {
+          setBootError(err instanceof Error ? err.message : 'ไม่สามารถโหลดแพทช์เกมได้');
+          setPreloadLabel('โหลดแพทช์ไม่สำเร็จ กรุณากดลองใหม่อีกครั้ง');
+        }
       }
     };
 
@@ -404,7 +765,7 @@ export function App() {
       engineRef.current?.dispose();
       engineRef.current = null;
     };
-  }, []);
+  }, [user?.uid, bootRetryKey]);
 
   // Sync engine settings when user updates preferences
   useEffect(() => {
@@ -412,109 +773,19 @@ export function App() {
     engineRef.current?.applySettings(settings);
   }, [settings]);
 
-  // Real-Time Subscription to Active World Map & RTDB Connection on Firebase
+  // Real-Time Subscription to Active World Map
   const activeMapId = mapData?.mapId ?? ACTIVE_MAP_ID;
   useEffect(() => {
-    const unsubConn = subscribeToRtdbConnection(setRtdbConnected);
     const unsubMap = subscribeToWorldMap(activeMapId, (remoteMap, source) => {
       setMapData(remoteMap);
       setMapSource(source);
     });
     return () => {
-      unsubConn();
       unsubMap();
     };
   }, [activeMapId]);
 
-  // Firebase Auth State + Real-Time Player Save Subscription (stable single subscription)
-  useEffect(() => {
-    let unsubSave: (() => void) | null = null;
-
-    const unsubAuth = onAuthStateChanged(auth, async (nextUser) => {
-      if (unsubSave) {
-        unsubSave();
-        unsubSave = null;
-      }
-
-      userRef.current = nextUser;
-      setUser(nextUser);
-
-      if (!nextUser) {
-        appliedSaveUidRef.current = null;
-        lastSavedDigestRef.current = '';
-        lastSavedCountersRef.current = {
-          level: 1,
-          bossesSlain: 0,
-          monstersSlain: 0,
-          mapId: ACTIVE_MAP_ID,
-          posX: 0,
-          posZ: 14,
-        };
-        setPlayerSave(null);
-        setSyncFeedback(null);
-        setSaveStatus('idle');
-        setDbPermissionBlocked(false);
-        setLastSavedAt(null);
-        setSaveError(null);
-        if (screenRef.current === 'playing') {
-          engineRef.current?.setPaused(true);
-          setScreen('home');
-        }
-        return;
-      }
-
-      setAuthError(null);
-
-      let saveConnected = false;
-      try {
-        const initialSave = await ensureInitialPlayerSave(nextUser);
-        saveConnected = true;
-        setPlayerSave(initialSave);
-        setSaveStatus('saved');
-        setDbPermissionBlocked(false);
-        setLastSavedAt(Date.now());
-        setSaveError(null);
-
-        unsubSave = subscribeToPlayerSave(nextUser, (liveSave) => {
-          setPlayerSave(liveSave);
-        });
-      } catch (err) {
-        if (isFirebasePermissionError(err)) {
-          setPlayerSave(getLocalOrInitialPlayerSave(nextUser));
-          setDbPermissionBlocked(true);
-        } else {
-          console.error('Player save real-time sync error:', err);
-          setDbPermissionBlocked(false);
-        }
-        setSaveStatus('error');
-        setSaveError(formatFirestoreSaveError(err, 'ไม่สามารถโหลดข้อมูลผู้เล่นจาก Firebase ได้'));
-      }
-
-      // Admin Auto-Publish World Maps once if database access is active and not yet synced from server
-      if (
-        saveConnected &&
-        nextUser.emailVerified &&
-        isAdminEmail(nextUser.email) &&
-        mapSourceRef.current !== 'firebase' &&
-        !autoSeededRef.current
-      ) {
-        autoSeededRef.current = true;
-        try {
-          await publishAllWorldMapsToFirebase();
-          setSyncFeedback('ซิงค์แผนที่ทั้ง 4 แมพขึ้น Firebase อัตโนมัติแล้ว');
-        } catch {
-          // Ignore non-critical background sync errors
-        }
-      }
-    });
-
-    return () => {
-      unsubAuth();
-      if (unsubSave) unsubSave();
-    };
-  }, []);
-
-  // Hydrate loaded playerSave into engine (exact map, coordinates, yaw, stats & HP) once per user login
+  // Hydrate cloud save preferences & prepare target map on HomeScreen (stays on HomeScreen until user clicks "เข้าสู่เกม")
   useEffect(() => {
     const engine = engineRef.current;
     if (!engineReady || !engine || !user || !playerSave) return;
@@ -522,7 +793,6 @@ export function App() {
 
     appliedSaveUidRef.current = user.uid;
 
-    // If the user closed while dead (HP <= 0), return them safely to the Village spawn with full HP
     const diedBeforeClose = playerSave.playerHp <= 0;
     const targetMapId = diedBeforeClose ? VILLAGE_MAP_ID : (playerSave.lastMapId || VILLAGE_MAP_ID);
     const currentEngineMap = engine.getCurrentMapId();
@@ -557,7 +827,7 @@ export function App() {
     setMuted(prefs.muted);
     engine.sound.muted = prefs.muted;
 
-    if (screen === 'home' && targetMapId !== currentEngineMap) {
+    if (targetMapId !== currentEngineMap) {
       mapWarpBusyRef.current = true;
       setMapPreparing(true);
       void (async () => {
@@ -580,7 +850,9 @@ export function App() {
             engine.completeVillageRespawn();
             void flushPlayerProgress(true);
           }
-          engine.connectOnline(playerSave.displayName || user.displayName || user.email?.split('@')[0]);
+          engine.setPaused(true);
+          setPreloadPct(100);
+          setPreloadLabel(`แพทช์และการเชื่อมต่อ Firebase พร้อมแล้ว · กด "เข้าสู่เกม"`);
         } finally {
           mapWarpBusyRef.current = false;
           setMapPreparing(false);
@@ -592,17 +864,16 @@ export function App() {
         engine.respawnPlayer();
         void flushPlayerProgress(true);
       }
-      engine.connectOnline(playerSave.displayName || user.displayName || user.email?.split('@')[0]);
+      engine.setPaused(true);
     }
-  }, [engineReady, user, playerSave, screen, flushPlayerProgress]);
+  }, [engineReady, user, playerSave, flushPlayerProgress]);
 
   // Real-time autosave when gameplay stats, equipment, or position change + save on tab hide/leave
   useEffect(() => {
-    if (screen !== 'playing' || !user) return;
+    if (screen !== 'playing') return;
     void flushPlayerProgress(false);
   }, [
     screen,
-    user,
     hud.playerLevel,
     hud.playerExp,
     hud.playerHp,
@@ -617,15 +888,21 @@ export function App() {
     hud.inventory.hpPotions,
     hud.inventory.expPotions,
     hud.inventory.divineElixirs,
+    hud.inventory.warpScrolls,
     hud.inventory.manaShards,
     hud.inventory.ancientKeys,
     hud.inventory.magicScrolls,
     hud.inventory.beastTrophies,
     hud.inventory.bossCores,
-    hud.inventory.starterSets,
-    hud.inventory.kings1Sets,
-    hud.inventory.kings2Sets,
+    hud.inventory.crystalSeals,
+    hud.inventory.upgradeStonesNormal,
+    hud.inventory.upgradeStonesHigh,
+    hud.inventory.upgradeStonesSuper,
+    hud.inventory.miningGloves,
+    hud.inventory.miningGloveDurability,
+    hud.inventory.setCounts,
     hud.inventory.pieceCounts,
+    hud.inventory.gearUpgradeLevels,
     hud.equippedSet,
     hud.equippedGear,
     hud.armorEquipped,
@@ -639,10 +916,12 @@ export function App() {
   ]);
 
   useEffect(() => {
-    const handleBeforeLeave = () => flushPlayerProgress(true);
+    const handleBeforeLeave = () => {
+      void flushPlayerProgress(true);
+    };
     const handleVisibility = () => {
       if (document.visibilityState === 'hidden') {
-        flushPlayerProgress(true);
+        void flushPlayerProgress(true);
       }
     };
     window.addEventListener('pagehide', handleBeforeLeave);
@@ -696,7 +975,7 @@ export function App() {
             }));
           },
         );
-        flushPlayerProgress(true);
+        void flushPlayerProgress(true);
       } catch (err) {
         console.error('Portal transition failed:', err);
         engine.setPortalTransitionBusy(false);
@@ -717,7 +996,7 @@ export function App() {
 
     if (engine.getCurrentMapId() === VILLAGE_MAP_ID) {
       engine.respawnPlayer();
-      flushPlayerProgress(true);
+      void flushPlayerProgress(true);
       return;
     }
 
@@ -759,7 +1038,7 @@ export function App() {
         },
       );
       engine.completeVillageRespawn();
-      flushPlayerProgress(true);
+      void flushPlayerProgress(true);
     } catch (err) {
       console.error('Village respawn warp failed:', err);
       engine.respawnPlayer();
@@ -776,6 +1055,109 @@ export function App() {
       void handlePortalWarp(portal);
     });
   }, [handlePortalWarp, engineReady]);
+
+  const handleOpenBlacksmith = useCallback(() => {
+    engineRef.current?.setPaused(true);
+    setBlacksmithOpen(true);
+  }, []);
+
+  const handleCloseBlacksmith = useCallback(() => {
+    setBlacksmithOpen(false);
+    engineRef.current?.setPaused(false);
+  }, []);
+
+  useEffect(() => {
+    engineRef.current?.setOnBlacksmithInteract(() => {
+      handleOpenBlacksmith();
+    });
+    return () => {
+      engineRef.current?.setOnBlacksmithInteract(undefined);
+    };
+  }, [handleOpenBlacksmith, engineReady]);
+
+  const handleOpenShop = useCallback(() => {
+    setBlacksmithOpen(false);
+    setShopOpenCounter((n) => n + 1);
+  }, []);
+
+  useEffect(() => {
+    engineRef.current?.setOnShopInteract(() => {
+      handleOpenShop();
+    });
+    return () => {
+      engineRef.current?.setOnShopInteract(undefined);
+    };
+  }, [handleOpenShop, engineReady]);
+
+  const handleWarpToVillage = useCallback((): boolean => {
+    const engine = engineRef.current;
+    if (!engine || mapWarpBusyRef.current) return false;
+
+    if (engine.getCurrentMapId() === VILLAGE_MAP_ID) {
+      engine.resetCharacterPosition();
+      void flushPlayerProgress(true);
+      return true;
+    }
+
+    mapWarpBusyRef.current = true;
+    const villageMeta = getFallbackWorldMap(VILLAGE_MAP_ID);
+    setPortalTransition({
+      active: true,
+      targetMapId: VILLAGE_MAP_ID,
+      targetMapName: villageMeta.name,
+      targetBiome: villageMeta.biome,
+      progressPct: 14,
+      statusLabel: `กำลังใช้ใบวาร์ปกลับสู่ "${villageMeta.name}"...`,
+    });
+
+    void (async () => {
+      try {
+        const res = await loadWorldMapForPortal(VILLAGE_MAP_ID, (pct, statusLabel) => {
+          setPortalTransition((prev) => ({
+            ...prev,
+            progressPct: pct,
+            statusLabel,
+          }));
+        });
+        setMapData(res.mapData);
+        setMapSource(res.source);
+
+        await engine.transitionToMap(
+          res.mapData,
+          res.mapData.playerSpawn,
+          yieldToBrowserFrame,
+          (pct, statusLabel) => {
+            setPortalTransition((prev) => ({
+              ...prev,
+              targetMapId: res.mapData.mapId,
+              targetMapName: res.mapData.name,
+              targetBiome: res.mapData.biome,
+              progressPct: pct,
+              statusLabel,
+            }));
+          },
+        );
+        void flushPlayerProgress(true);
+      } catch (err) {
+        console.error('Warp scroll failed:', err);
+        engine.setPortalTransitionBusy(false);
+      } finally {
+        setTimeout(() => {
+          setPortalTransition(IDLE_PORTAL_TRANSITION);
+          mapWarpBusyRef.current = false;
+        }, 280);
+      }
+    })();
+
+    return true;
+  }, [flushPlayerProgress]);
+
+  useEffect(() => {
+    engineRef.current?.setOnWarpToVillage(handleWarpToVillage);
+    return () => {
+      engineRef.current?.setOnWarpToVillage(undefined);
+    };
+  }, [handleWarpToVillage, engineReady]);
 
   // Fullscreen status sync
   useEffect(() => {
@@ -809,7 +1191,7 @@ export function App() {
     setEntryPromptOpen(false);
   }, [requestLandscapeFullscreenAuto]);
 
-  // Enforce landscape orientation ONLY during active gameplay (Login screen displays in portrait)
+  // Enforce landscape orientation ONLY during active gameplay (Login/Patch screen displays in portrait)
   useEffect(() => {
     const checkOrientation = () => {
       const w = window.innerWidth;
@@ -850,112 +1232,18 @@ export function App() {
     }
   }, [requestLandscapeFullscreenAuto]);
 
-  // Auth Actions (Login screen stays in portrait until user enters the game)
-  const handleSignInGoogle = useCallback(async () => {
-    setAuthBusy(true);
-    setAuthError(null);
-    try {
-      await signInWithGoogle();
-    } catch (err) {
-      setAuthError(formatFirebaseAuthError(err));
-    } finally {
-      setAuthBusy(false);
-    }
-  }, []);
-
-  const handleSignInEmail = useCallback(async (email: string, password: string) => {
-    setAuthBusy(true);
-    setAuthError(null);
-    try {
-      await signInWithEmail(email, password);
-    } catch (err) {
-      setAuthError(formatFirebaseAuthError(err));
-    } finally {
-      setAuthBusy(false);
-    }
-  }, []);
-
-  const handleRegisterEmail = useCallback(
-    async (email: string, password: string, displayName: string) => {
-      setAuthBusy(true);
-      setAuthError(null);
-      try {
-        const registered = await registerWithEmail(email, password, displayName);
-        try {
-          const ensured = await ensureInitialPlayerSave(registered, displayName);
-          setPlayerSave(ensured);
-        } catch (saveErr) {
-          if (isFirebasePermissionError(saveErr)) {
-            setPlayerSave(getLocalOrInitialPlayerSave(registered, displayName));
-            setDbPermissionBlocked(true);
-            setSaveStatus('error');
-            setSaveError(formatFirestoreSaveError(saveErr, 'ไม่สามารถบันทึกข้อมูลขึ้น Firebase ได้'));
-          } else {
-            throw saveErr;
-          }
-        }
-      } catch (err) {
-        setAuthError(formatFirebaseAuthError(err));
-      } finally {
-        setAuthBusy(false);
-      }
-    },
-    [],
-  );
-
-  const handleSignOut = useCallback(async () => {
-    setAuthBusy(true);
-    setAuthError(null);
-    try {
-      await flushPlayerProgress(true);
-      autoFsAttemptedRef.current = false;
-      try {
-        const orientation = window.screen?.orientation as unknown as { unlock?: () => void } | undefined;
-        orientation?.unlock?.();
-      } catch {
-        // Ignore orientation unlock errors
-      }
-      try {
-        if (document.fullscreenElement) {
-          await document.exitFullscreen();
-        }
-      } catch {
-        // Ignore fullscreen exit errors
-      }
-      await signOutAccount();
-    } finally {
-      setAuthBusy(false);
-    }
-  }, [flushPlayerProgress]);
-
-  const handlePublishMap = useCallback(async () => {
-    setSyncBusy(true);
-    setSyncFeedback(null);
-    try {
-      const published = await publishAllWorldMapsToFirebase();
-      setSyncFeedback(`ซิงค์ ${published.length} แผนที่ขึ้น Firebase สำเร็จแล้ว`);
-    } catch (err) {
-      setSyncFeedback(err instanceof Error ? err.message : 'ไม่สามารถซิงค์แผนที่ได้');
-    } finally {
-      setSyncBusy(false);
-    }
-  }, []);
-
   const handleStartGame = useCallback(() => {
-    if (!engineReady || !engineRef.current || !userRef.current || mapWarpBusyRef.current) return;
-    if (playerSave) {
-      appliedSaveUidRef.current = userRef.current.uid;
-      engineRef.current.applyPlayerSave(playerSave, playerSave.playerHp > 0);
-    }
-    engineRef.current.connectOnline(
-      playerSave?.displayName || userRef.current.displayName || userRef.current.email?.split('@')[0],
-    );
+    const activeSave = playerSaveRef.current;
+    if (!engineReady || !engineRef.current || !user || !activeSave || mapWarpBusyRef.current) return;
+    appliedSaveUidRef.current = user.uid;
+    engineRef.current.applyPlayerSave(activeSave, activeSave.playerHp > 0);
+    engineRef.current.connectOnline(activeSave.displayName || user.displayName || 'Knight');
     engineRef.current.startGameplay();
     setScreen('playing');
     setEntryPromptOpen(false);
     autoFsAttemptedRef.current = false;
     void requestLandscapeFullscreenAuto();
-  }, [engineReady, playerSave, requestLandscapeFullscreenAuto]);
+  }, [engineReady, user, requestLandscapeFullscreenAuto]);
 
   // HUD Callbacks
   const handleJoystickMove = useCallback((x: number, y: number) => {
@@ -972,7 +1260,7 @@ export function App() {
     const engine = engineRef.current;
     if (!engine) return;
     const ok = engine.useInventoryItem('hp_potion') || engine.useInventoryItem('divine_elixir');
-    if (ok) flushPlayerProgress(true);
+    if (ok) void flushPlayerProgress(true);
   }, [flushPlayerProgress]);
   const handleSendChat = useCallback((channel: ChatChannel, text: string) => {
     engineRef.current?.sendChat(channel, text);
@@ -1000,7 +1288,7 @@ export function App() {
   const handleToggleArmor = useCallback(() => {
     const next = !armorEquippedRef.current;
     engineRef.current?.setArmorEquipped(next);
-    flushPlayerProgress(true);
+    void flushPlayerProgress(true);
   }, [flushPlayerProgress]);
   const handleEquipArmorSet = useCallback(
     (tier: ArmorSetTier): { ok: boolean; message: string } => {
@@ -1009,7 +1297,7 @@ export function App() {
         message: 'ยังไม่พร้อมสวมใส่',
       };
       if (res.ok) {
-        flushPlayerProgress(true);
+        void flushPlayerProgress(true);
       }
       return res;
     },
@@ -1022,32 +1310,83 @@ export function App() {
         message: 'ยังไม่พร้อมสวมใส่',
       };
       if (res.ok) {
-        flushPlayerProgress(true);
+        void flushPlayerProgress(true);
       }
       return res;
     },
     [flushPlayerProgress],
   );
-  const handleWeaponModeChange = useCallback((mode: WeaponMode) => {
-    engineRef.current?.setWeaponMode(mode);
-    flushPlayerProgress(true);
-  }, [flushPlayerProgress]);
-  const handleUseItem = useCallback((itemId: BagItemId) => {
-    const ok = engineRef.current?.useInventoryItem(itemId) ?? false;
-    if (ok) {
-      flushPlayerProgress(true);
-    }
-    return ok;
-  }, [flushPlayerProgress]);
-  const handleBuyShopItem = useCallback((itemId: 'hp_potion' | 'divine_elixir') => {
-    const ok = engineRef.current?.buyShopItem(itemId, 1) ?? false;
-    if (ok) flushPlayerProgress(true);
-    return ok;
-  }, [flushPlayerProgress]);
+  const handleWeaponModeChange = useCallback(
+    (mode: WeaponMode) => {
+      engineRef.current?.setWeaponMode(mode);
+      void flushPlayerProgress(true);
+    },
+    [flushPlayerProgress],
+  );
+  const handleUseItem = useCallback(
+    (itemId: BagItemId) => {
+      const ok = engineRef.current?.useInventoryItem(itemId) ?? false;
+      if (ok) {
+        void flushPlayerProgress(true);
+      }
+      return ok;
+    },
+    [flushPlayerProgress],
+  );
+  const handleBuyShopItem = useCallback(
+    (itemId: 'hp_potion' | 'divine_elixir' | 'warp_scroll' | 'mining_gloves') => {
+      const ok = engineRef.current?.buyShopItem(itemId, 1) ?? false;
+      if (ok) void flushPlayerProgress(true);
+      return ok;
+    },
+    [flushPlayerProgress],
+  );
+  const handleBuyShopGear = useCallback(
+    (tier: ArmorSetTier, target: GearPieceSlot | 'full_set') => {
+      const res = engineRef.current?.buyShopGear(tier, target) ?? {
+        ok: false,
+        message: 'ยังไม่พร้อมซื้อสินค้า',
+      };
+      if (res.ok) void flushPlayerProgress(true);
+      return res;
+    },
+    [flushPlayerProgress],
+  );
+  const handleExtractStones = useCallback(
+    (kind: UpgradeStoneType, batchCount = 1): ExtractStonesResult => {
+      const res = engineRef.current?.extractUpgradeStones(kind, batchCount) ?? {
+        ok: false,
+        attempted: 0,
+        succeeded: 0,
+        failed: 0,
+        message: 'ไม่พบโรงตีเหล็ก',
+      };
+      if (res.ok) void flushPlayerProgress(true);
+      return res;
+    },
+    [flushPlayerProgress],
+  );
+  const handleUpgradeGear = useCallback(
+    (tier: ArmorSetTier, piece: GearPieceSlot, stoneType: UpgradeStoneType): UpgradeGearResult => {
+      const res = engineRef.current?.upgradeGearItem(tier, piece, stoneType) ?? {
+        ok: false,
+        message: 'ไม่พบแท่นอัพเกรด',
+      };
+      if (res.ok) void flushPlayerProgress(true);
+      return res;
+    },
+    [flushPlayerProgress],
+  );
+  const handleStartMining = useCallback(() => {
+    engineRef.current?.startMining(false);
+  }, []);
+  const handleToggleAutoMining = useCallback(() => {
+    engineRef.current?.toggleAutoMining();
+  }, []);
   const handleSellInventoryItem = useCallback(
     (itemId: BagItemId, sellAll = false) => {
       const ok = engineRef.current?.sellInventoryItem(itemId, sellAll) ?? false;
-      if (ok) flushPlayerProgress(true);
+      if (ok) void flushPlayerProgress(true);
       return ok;
     },
     [flushPlayerProgress],
@@ -1104,36 +1443,39 @@ export function App() {
         aria-label="พื้นที่เล่นเกม 3D Aetherknight"
       />
 
-      {/* Home / Required Auth Gate & Map Preload Overlay */}
+      {/* Firebase Auth Gate & Post-Login Patch Download / Entry Screen */}
       {screen === 'home' && (
         <HomeScreen
+          user={user}
+          authLoading={authLoading}
+          authBusy={authBusy}
+          authError={authError}
+          authDomainStatus={authDomainStatus}
+          saveStatus={saveStatus}
+          lastSavedAt={lastSavedAt}
+          saveErrorMessage={saveErrorMessage}
           mapData={mapData}
           mapSource={mapSource}
           preloadPct={preloadPct}
           preloadLabel={preloadLabel}
-          isReady={engineReady && !mapPreparing}
+          preloadLoadedMb={preloadLoadedMb}
+          preloadTotalMb={preloadTotalMb}
+          patchTelemetry={patchTelemetry}
+          bootError={bootError}
+          onRetryBoot={handleRetryBoot}
+          onForceRepatch={handleForceRepatch}
+          isReady={Boolean(user) && engineReady && !mapPreparing}
           mapPreparing={mapPreparing}
-          user={user}
-          isAdminUser={Boolean(user && user.emailVerified && isAdminEmail(user.email))}
-          authBusy={authBusy}
-          authError={authError}
-          authDomainStatus={authDomainStatus}
-          syncBusy={syncBusy}
-          syncFeedback={syncFeedback}
-          saveStatus={saveStatus}
-          lastSavedAt={lastSavedAt}
-          saveError={saveError}
-          dbPermissionBlocked={dbPermissionBlocked}
-          useRealtimeDb={USE_REALTIME_DATABASE}
-          rtdbConnected={rtdbConnected}
           playerSave={playerSave}
+          onSignInGoogle={() => void handleSignInGoogle()}
+          onSignInEmail={(email, pw) => void handleSignInEmail(email, pw)}
+          onRegisterEmail={(email, pw, name) => void handleRegisterEmail(email, pw, name)}
+          onSignOut={() => void handleSignOut()}
+          onSyncSaveNow={() => void handleSyncSaveNow()}
+          onPublishMap={() => void handlePublishMap()}
+          publishingMap={publishingMap}
+          publishResult={publishResult}
           onStartGame={handleStartGame}
-          onSignInGoogle={handleSignInGoogle}
-          onSignInEmail={handleSignInEmail}
-          onRegisterEmail={handleRegisterEmail}
-          onSignOut={handleSignOut}
-          onPublishMap={handlePublishMap}
-          onSaveNow={() => void flushPlayerProgress(true)}
         />
       )}
 
@@ -1141,7 +1483,7 @@ export function App() {
       {screen === 'playing' && (
         <GameHUD
           hud={hud}
-          playerName={playerSave?.displayName || user?.displayName || user?.email?.split('@')[0]}
+          playerName={playerSave?.displayName || user?.displayName || 'อัศวินแห่งเอเธอร์'}
           chatMessages={chatMessages}
           cameraPreset={cameraPreset}
           atmosphere={atmosphere}
@@ -1176,13 +1518,29 @@ export function App() {
           onEquipArmorSet={handleEquipArmorSet}
           onEquipGearPiece={handleEquipGearPiece}
           onBuyShopItem={handleBuyShopItem}
+          onBuyShopGear={handleBuyShopGear}
           onSellInventoryItem={handleSellInventoryItem}
+          onOpenBlacksmith={handleOpenBlacksmith}
+          openShopCounter={shopOpenCounter}
+          onOpenShop={handleOpenShop}
+          onStartMining={handleStartMining}
+          onToggleAutoMining={handleToggleAutoMining}
           onToggleMute={handleToggleMute}
-          onSignOut={() => void handleSignOut()}
           onRespawn={handleRespawn}
           onSetGrassCullDistance={handleSetGrassCullDistance}
           onSetGrassLodDistance={handleSetGrassLodDistance}
           onSetGrassEnabled={handleSetGrassEnabled}
+        />
+      )}
+
+      {/* Blacksmith NPC Dialog: Stone Extraction & Side-by-Side Bag + +15 Upgrade UI */}
+      {screen === 'playing' && blacksmithOpen && (
+        <BlacksmithModal
+          inventory={hud.inventory}
+          equippedGear={hud.equippedGear}
+          onClose={handleCloseBlacksmith}
+          onExtractStones={handleExtractStones}
+          onUpgradeGear={handleUpgradeGear}
         />
       )}
 

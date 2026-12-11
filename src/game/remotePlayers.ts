@@ -137,7 +137,7 @@ export class RemotePlayerManager {
 
   private buildGearSig(p: NetworkPlayerState): string {
     const g = p.equippedGear;
-    return `${p.armorEquipped ? 1 : 0}:${p.weaponMode}:${p.isTransformed ? 1 : 0}:${g.helm}_${g.armor}_${g.arms}_${g.boots}_${g.ring}_${g.neck}_${g.sword}_${g.bow}`;
+    return `${p.armorEquipped ? 1 : 0}:${p.weaponMode}:${p.isTransformed ? 1 : 0}:${p.weaponUpgradeTier ?? 0}:${p.armorButterflyTier ?? 0}:${g.helm}_${g.armor}_${g.arms}_${g.boots}_${g.ring}_${g.neck}_${g.sword}_${g.bow}`;
   }
 
   public getPlayerPosition(playerId: string, out: THREE.Vector3): boolean {
@@ -164,6 +164,7 @@ export class RemotePlayerManager {
         char.applyEquippedGear(p.equippedGear, p.armorEquipped);
         char.setWeaponMode(p.weaponMode);
         char.syncTransformState(p.isTransformed);
+        char.setUpgradeVisualTiers(p.weaponUpgradeTier ?? 0, p.armorButterflyTier ?? 0);
         if (p.isDead) {
           char.triggerDeath();
         }
@@ -236,6 +237,7 @@ export class RemotePlayerManager {
           if (entry.char.transformed !== p.isTransformed && !entry.char.isTransforming()) {
             entry.char.syncTransformState(p.isTransformed);
           }
+          entry.char.setUpgradeVisualTiers(p.weaponUpgradeTier ?? 0, p.armorButterflyTier ?? 0);
         }
 
         if (p.name !== entry.name || p.level !== entry.level) {

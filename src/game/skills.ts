@@ -14,7 +14,7 @@ export interface SkillCallbacks {
   spawnSparks: (origin: THREE.Vector3, dir: THREE.Vector3, count?: number, tintHex?: number) => void;
   spawnShockwave: (origin: THREE.Vector3, tintHex?: number) => void;
   onMonsterHit: (monster: DemonMonster, damage: number, hitPos: THREE.Vector3, dir: THREE.Vector3) => void;
-  onCrystalHit: (crystal: InteractiveCrystal, hitPos: THREE.Vector3, dir: THREE.Vector3) => void;
+  onCrystalHit?: (crystal: InteractiveCrystal, hitPos: THREE.Vector3, dir: THREE.Vector3) => void;
   onCameraShake: (amount: number) => void;
   onShieldReturned?: () => void;
   onPlaySound?: (kind: 'lightning' | 'catch' | 'magic' | 'divine' | 'compress' | 'slash') => void;
@@ -360,7 +360,7 @@ export class SkillVFXManager {
 
   // Static pre-allocated PointLights (prevents ALL Three.js shader recompilation freezes!)
   private skillLights: THREE.PointLight[] = [];
-  private skillLightDecay: number[] = [0, 0];
+  private skillLightDecay: number[] = [0];
   private lightCursor = 0;
 
   // Shared cached geometries (created ONCE at startup — zero mid-combat geometry building!)
@@ -403,13 +403,11 @@ export class SkillVFXManager {
     this.scene = scene;
     this.textures = textures;
 
-    // 2 permanent zero-shadow PointLights for all skill VFX flashes (never added/removed mid-game)
-    for (let i = 0; i < 2; i++) {
-      const pt = new THREE.PointLight(0x38bdf8, 0, 15, 2);
-      pt.castShadow = false;
-      this.scene.add(pt);
-      this.skillLights.push(pt);
-    }
+    // 1 permanent zero-shadow PointLight for skill VFX flashes (never added/removed mid-game)
+    const pt = new THREE.PointLight(0x38bdf8, 0, 15, 2);
+    pt.castShadow = false;
+    this.scene.add(pt);
+    this.skillLights.push(pt);
 
     // Shared geometries
     this.unitRunePlaneGeo = new THREE.PlaneGeometry(1, 1);
@@ -1268,16 +1266,6 @@ export class SkillVFXManager {
           this.spawnLightningBolt(_vA, bm.pos, { maxAge: 0.22, jag: 0.28, width: 0.04, branches: 2 });
         }
       }
-      if (!bm.visualOnly) {
-        for (let cIdx = 0; cIdx < crystals.length; cIdx++) {
-          const cr = crystals[cIdx];
-          if (bm.crystalHitSet.has(cr)) continue;
-          if (bm.pos.distanceTo(cr.position) < 1.5) {
-            bm.crystalHitSet.add(cr);
-            cb.onCrystalHit(cr, bm.pos, _up);
-          }
-        }
-      }
 
       if (finished) {
         this.scene.remove(bm.group);
@@ -1328,16 +1316,6 @@ export class SkillVFXManager {
           _vA.set(m.position.x, m.position.y + 3.2, m.position.z);
           _vB.set(m.position.x, m.position.y + 0.3, m.position.z);
           this.spawnLightningBolt(_vA, _vB, { maxAge: 0.25, jag: 0.28, width: 0.048, branches: 2 });
-        }
-      }
-      if (!w.visualOnly) {
-        for (let cIdx = 0; cIdx < crystals.length; cIdx++) {
-          const cr = crystals[cIdx];
-          if (w.crystalHitSet.has(cr)) continue;
-          if (Math.hypot(cr.position.x - w.pos.x, cr.position.z - w.pos.z) < 2.0) {
-            w.crystalHitSet.add(cr);
-            cb.onCrystalHit(cr, w.pos, _up);
-          }
         }
       }
 
@@ -1411,12 +1389,6 @@ export class SkillVFXManager {
               if (m.state === 'dead') continue;
               if (Math.hypot(m.position.x - fa.pos.x, m.position.z - fa.pos.z) < 3.2 + m.stats.bodyRadius * 0.7) {
                 cb.onMonsterHit(m, 54, fa.pos, _up);
-              }
-            }
-            for (let cIdx = 0; cIdx < crystals.length; cIdx++) {
-              const cr = crystals[cIdx];
-              if (Math.hypot(cr.position.x - fa.pos.x, cr.position.z - fa.pos.z) < 2.8) {
-                cb.onCrystalHit(cr, fa.pos, _up);
               }
             }
           }
@@ -1502,12 +1474,6 @@ export class SkillVFXManager {
               if (Math.hypot(m.position.x - gd.targetPos.x, m.position.z - gd.targetPos.z) < radius + m.stats.bodyRadius * 0.7) {
                 _vDir.subVectors(m.position, gd.targetPos).normalize();
                 cb.onMonsterHit(m, dmg, gd.targetPos, _vDir);
-              }
-            }
-            for (let cIdx = 0; cIdx < crystals.length; cIdx++) {
-              const cr = crystals[cIdx];
-              if (Math.hypot(cr.position.x - gd.targetPos.x, cr.position.z - gd.targetPos.z) < radius) {
-                cb.onCrystalHit(cr, gd.targetPos, _up);
               }
             }
           }
@@ -1644,18 +1610,12 @@ export class SkillVFXManager {
           for (let mIdx = 0; mIdx < monsters.length; mIdx++) {
             const m = monsters[mIdx];
             if (m.state === 'dead') continue;
-            if (Math.hypot(m.position.x - cg.center.x, m.position.z - cg.center.z) < 6.8 + m.stats.bodyRadius * 0.7) {
-              _vDir.subVectors(m.position, _vMid).normalize();
-              cb.onMonsterHit(m, 155, _vMid, _vDir);
+              if (Math.hypot(m.position.x - cg.center.x, m.position.z - cg.center.z) < 6.8 + m.stats.bodyRadius * 0.7) {
+                _vDir.subVectors(m.position, _vMid).normalize();
+                cb.onMonsterHit(m, 155, _vMid, _vDir);
+              }
             }
           }
-          for (let cIdx = 0; cIdx < crystals.length; cIdx++) {
-            const cr = crystals[cIdx];
-            if (Math.hypot(cr.position.x - cg.center.x, cr.position.z - cg.center.z) < 6.5) {
-              cb.onCrystalHit(cr, _vMid, _up);
-            }
-          }
-        }
       }
     }
 

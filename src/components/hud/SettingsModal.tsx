@@ -1,6 +1,5 @@
 import React, { useEffect } from 'react';
 import {
-  LogOut,
   Maximize2,
   Minimize2,
   Volume2,
@@ -28,7 +27,6 @@ interface SettingsModalProps {
   onSetZoom: (mult: number) => void;
   onToggleMute: () => void;
   onToggleFullscreen: () => void;
-  onSignOut: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
@@ -42,7 +40,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   onSetZoom,
   onToggleMute,
   onToggleFullscreen,
-  onSignOut,
 }) => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -168,21 +165,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                     );
                   })}
                 </div>
-              </div>
-
-              {/* Logout Button */}
-              <div className="border-t border-amber-500/25 pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onSignOut();
-                  }}
-                  className="knight-btn flex w-full items-center justify-center gap-2 rounded-lg border border-rose-400/55 bg-rose-950/65 px-3 py-2 text-xs font-extrabold text-rose-100 hover:border-rose-300 hover:bg-rose-900/70"
-                >
-                  <LogOut className="h-3.5 w-3.5 text-rose-300" aria-hidden="true" />
-                  <span>ออกจากระบบ</span>
-                </button>
               </div>
             </div>
 

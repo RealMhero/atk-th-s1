@@ -3,6 +3,7 @@ import type { LandmarkDef, PortalDef, WorldMapData } from '../mapData';
 import { groundHeightAt } from '../terrain';
 import type { ProceduralTexturePack } from '../textures';
 import type {
+  MiningOreRuntime,
   PortalRuntime,
   TrackDisposableFn,
   WalkablePlatform,
@@ -11,7 +12,8 @@ import type {
 
 export interface PortalsAndLandmarksController {
   portals: PortalRuntime[];
-  update: (dt: number, sceneryClock: number) => void;
+  miningOres: MiningOreRuntime[];
+  update: (dt: number, sceneryClock: number, playerPos?: THREE.Vector3) => void;
 }
 
 function localToWorldXZ(
@@ -158,7 +160,17 @@ function createFountainWaterTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+interface SightCullEntry {
+  group: THREE.Group;
+  x: number;
+  z: number;
+  cullDistSq: number;
+}
+
 interface FountainAnimator {
+  group: THREE.Group;
+  x: number;
+  z: number;
   mainCrystal: THREE.Mesh;
   innerCore: THREE.Mesh;
   goldHalo: THREE.Mesh;
@@ -168,11 +180,12 @@ interface FountainAnimator {
   satellites: THREE.Mesh[];
   particles: THREE.Points;
   particleBase: Float32Array;
-  crystalLight: THREE.PointLight;
-  goldLight: THREE.PointLight;
 }
 
 interface PortalSpinnerEntry {
+  group: THREE.Group;
+  x: number;
+  z: number;
   outerRing: THREE.Mesh;
   innerRing: THREE.Mesh;
   vortexDisc: THREE.Mesh;
@@ -181,7 +194,6 @@ interface PortalSpinnerEntry {
   finials: THREE.Mesh[];
   particles: THREE.Points;
   particleBase: Float32Array;
-  light: THREE.PointLight;
 }
 
 export function buildPortalsAndLandmarks(
@@ -299,6 +311,8 @@ export function buildPortalsAndLandmarks(
   const fountainAnimators: FountainAnimator[] = [];
   const portalSpinners: PortalSpinnerEntry[] = [];
   const portals: PortalRuntime[] = [];
+  const miningOres: MiningOreRuntime[] = [];
+  const sightEntries: SightCullEntry[] = [];
 
   for (const lm of mapData.landmarks) {
     buildSingleLandmark(
@@ -310,6 +324,8 @@ export function buildPortalsAndLandmarks(
       platforms,
       track,
       fountainAnimators,
+      miningOres,
+      sightEntries,
       {
         stoneMat,
         woodMat,
@@ -357,10 +373,39 @@ export function buildPortalsAndLandmarks(
 
   return {
     portals,
-    update: (_dt: number, sceneryClock: number) => {
-      // Animate Crystal Fountain Sanctuary Tower
+    miningOres,
+    update: (dt: number, sceneryClock: number, playerPos?: THREE.Vector3) => {
+      const hasPlayer = Boolean(playerPos);
+      const px = playerPos?.x ?? 0;
+      const pz = playerPos?.z ?? 0;
+      const particleCullDistSq = 38 * 38;
+      const portalCullDistSq = 58 * 58;
+
+      for (let i = 0; i < sightEntries.length; i++) {
+        const entry = sightEntries[i];
+        if (!hasPlayer) {
+          entry.group.visible = true;
+          continue;
+        }
+        const dx = entry.x - px;
+        const dz = entry.z - pz;
+        const distSq = dx * dx + dz * dz;
+        const visible = distSq <= entry.cullDistSq;
+        if (entry.group.visible !== visible) {
+          entry.group.visible = visible;
+        }
+      }
+
+      // Animate Crystal Fountain Sanctuary Tower (skip when outside sight radius)
       for (let i = 0; i < fountainAnimators.length; i++) {
         const fa = fountainAnimators[i];
+        const dx = fa.x - px;
+        const dz = fa.z - pz;
+        const distSq = hasPlayer ? dx * dx + dz * dz : 0;
+        if (hasPlayer && !fa.group.visible) {
+          continue;
+        }
+
         const hoverY = 5.45 + Math.sin(sceneryClock * 1.9) * 0.18;
         fa.mainCrystal.position.y = hoverY;
         fa.mainCrystal.rotation.y = sceneryClock * 0.72;
@@ -395,30 +440,43 @@ export function buildPortalsAndLandmarks(
           sat.rotation.y = -ang + sceneryClock * 1.6;
         }
 
-        // Rising luminous aether motes
-        const posAttr = fa.particles.geometry.getAttribute('position') as THREE.BufferAttribute;
-        const arr = posAttr.array as Float32Array;
-        const count = arr.length / 3;
-        for (let p = 0; p < count; p++) {
-          const baseAngle = fa.particleBase[p * 3];
-          const baseRadius = fa.particleBase[p * 3 + 1];
-          const speed = fa.particleBase[p * 3 + 2];
-          const prog = (sceneryClock * speed + p * 0.083) % 1;
-          const swirlAng = baseAngle + prog * Math.PI * 1.4;
-          const r = baseRadius * (1 - prog * 0.42);
-          arr[p * 3] = Math.cos(swirlAng) * r;
-          arr[p * 3 + 1] = 0.85 + prog * 6.4;
-          arr[p * 3 + 2] = Math.sin(swirlAng) * r;
+        // Rising luminous aether motes (skip buffer updates when far)
+        if (!hasPlayer || distSq <= particleCullDistSq) {
+          fa.particles.visible = true;
+          const posAttr = fa.particles.geometry.getAttribute('position') as THREE.BufferAttribute;
+          const arr = posAttr.array as Float32Array;
+          const count = arr.length / 3;
+          for (let p = 0; p < count; p++) {
+            const baseAngle = fa.particleBase[p * 3];
+            const baseRadius = fa.particleBase[p * 3 + 1];
+            const speed = fa.particleBase[p * 3 + 2];
+            const prog = (sceneryClock * speed + p * 0.083) % 1;
+            const swirlAng = baseAngle + prog * Math.PI * 1.4;
+            const r = baseRadius * (1 - prog * 0.42);
+            arr[p * 3] = Math.cos(swirlAng) * r;
+            arr[p * 3 + 1] = 0.85 + prog * 6.4;
+            arr[p * 3 + 2] = Math.sin(swirlAng) * r;
+          }
+          posAttr.needsUpdate = true;
+        } else {
+          fa.particles.visible = false;
         }
-        posAttr.needsUpdate = true;
-
-        fa.crystalLight.intensity = 4.0 + Math.sin(sceneryClock * 2.8) * 0.85;
-        fa.goldLight.intensity = 1.9 + Math.cos(sceneryClock * 2.1) * 0.45;
       }
 
-      // Animate Multi-Dimensional Warp Portals
+      // Animate Multi-Dimensional Warp Portals (cull when outside player sight radius)
       for (let i = 0; i < portalSpinners.length; i++) {
         const sp = portalSpinners[i];
+        const dx = sp.x - px;
+        const dz = sp.z - pz;
+        const distSq = hasPlayer ? dx * dx + dz * dz : 0;
+        const inSight = !hasPlayer || distSq <= portalCullDistSq;
+        if (sp.group.visible !== inSight) {
+          sp.group.visible = inSight;
+        }
+        if (!inSight) {
+          continue;
+        }
+
         sp.outerRing.rotation.z = sceneryClock * 0.9;
         sp.innerRing.rotation.z = -sceneryClock * 1.85;
         sp.innerRing.rotation.y = Math.sin(sceneryClock * 1.3 + i) * 0.14;
@@ -437,21 +495,39 @@ export function buildPortalsAndLandmarks(
           sp.finials[f].position.y = 4.58 + Math.sin(sceneryClock * 2.6 + f) * 0.1;
         }
 
-        const pPos = sp.particles.geometry.getAttribute('position') as THREE.BufferAttribute;
-        const pArr = pPos.array as Float32Array;
-        const pCount = pArr.length / 3;
-        for (let p = 0; p < pCount; p++) {
-          const baseA = sp.particleBase[p * 3];
-          const rad = sp.particleBase[p * 3 + 1];
-          const spd = sp.particleBase[p * 3 + 2];
-          const prog = (sceneryClock * spd + p * 0.09) % 1;
-          const a = baseA + prog * Math.PI * 2;
-          pArr[p * 3] = Math.cos(a) * rad * (0.95 - prog * 0.35);
-          pArr[p * 3 + 1] = 0.35 + prog * 3.85;
-          pArr[p * 3 + 2] = Math.sin(a) * (0.45 + prog * 0.35);
+        if (!hasPlayer || distSq <= particleCullDistSq) {
+          sp.particles.visible = true;
+          const pPos = sp.particles.geometry.getAttribute('position') as THREE.BufferAttribute;
+          const pArr = pPos.array as Float32Array;
+          const pCount = pArr.length / 3;
+          for (let p = 0; p < pCount; p++) {
+            const baseA = sp.particleBase[p * 3];
+            const rad = sp.particleBase[p * 3 + 1];
+            const spd = sp.particleBase[p * 3 + 2];
+            const prog = (sceneryClock * spd + p * 0.09) % 1;
+            const a = baseA + prog * Math.PI * 2;
+            pArr[p * 3] = Math.cos(a) * rad * (0.95 - prog * 0.35);
+            pArr[p * 3 + 1] = 0.35 + prog * 3.85;
+            pArr[p * 3 + 2] = Math.sin(a) * (0.45 + prog * 0.35);
+          }
+          pPos.needsUpdate = true;
+        } else {
+          sp.particles.visible = false;
         }
-        pPos.needsUpdate = true;
-        sp.light.intensity = 4.8 + Math.sin(sceneryClock * 3.2 + i) * 1.1;
+      }
+      // Animate Village Crystal Mine Ore Piles
+      for (let i = 0; i < miningOres.length; i++) {
+        const ore = miningOres[i];
+        ore.hitFlash = Math.max(0, ore.hitFlash - dt * 3.5);
+        const pulse = 0.85 + Math.sin(sceneryClock * 2.6 + i * 1.1) * 0.12 + ore.hitFlash * 0.35;
+        ore.haloRing.rotation.z = sceneryClock * (0.45 + i * 0.08);
+        ore.haloRing.scale.setScalar(pulse);
+        for (let c = 0; c < ore.crystals.length; c++) {
+          const cr = ore.crystals[c];
+          cr.rotation.y += dt * (0.35 + c * 0.12);
+          const mat = cr.material as THREE.MeshStandardMaterial;
+          mat.emissiveIntensity = 1.25 + Math.sin(sceneryClock * 3.2 + i + c) * 0.35 + ore.hitFlash * 1.6;
+        }
       }
     },
   };
@@ -466,6 +542,8 @@ function buildSingleLandmark(
   platforms: WalkablePlatform[],
   track: TrackDisposableFn,
   fountainAnimators: FountainAnimator[],
+  miningOres: MiningOreRuntime[],
+  sightEntries: SightCullEntry[],
   mats: {
     stoneMat: THREE.MeshStandardMaterial;
     woodMat: THREE.MeshStandardMaterial;
@@ -485,13 +563,25 @@ function buildSingleLandmark(
   g.position.set(lm.x, gy, lm.z);
   g.rotation.y = lm.rotY;
   scene.add(g);
+  const cullRadius =
+    lm.kind === 'corner_cave'
+      ? 92
+      : lm.kind === 'village_house' || lm.kind === 'village_fountain' || lm.kind === 'corner_graveyard'
+        ? 68
+        : 58;
+  const sightEntry: SightCullEntry = {
+    group: g,
+    x: lm.x,
+    z: lm.z,
+    cullDistSq: cullRadius * cullRadius,
+  };
+  sightEntries.push(sightEntry);
 
   if (lm.kind === 'village_house') {
     // 1. Deep Stone Masonry Foundation & Front Porch Steps (never floats on sloped village ground)
     const plinth = new THREE.Mesh(track(new THREE.BoxGeometry(7.2, 1.5, 6.2)), mats.stoneMat);
     plinth.position.y = -0.15;
     plinth.receiveShadow = true;
-    plinth.castShadow = true;
 
     const stoneWallBase = new THREE.Mesh(track(new THREE.BoxGeometry(6.55, 1.35, 5.55)), mats.stoneMat);
     stoneWallBase.position.y = 1.18;
@@ -508,7 +598,6 @@ function buildSingleLandmark(
         mats.stoneMat,
       );
       step.position.set(0, stepLocalY - 0.45, sz);
-      step.castShadow = true;
       step.receiveShadow = true;
       g.add(step);
     }
@@ -736,12 +825,10 @@ function buildSingleLandmark(
     const outerPlinth = new THREE.Mesh(track(new THREE.CylinderGeometry(5.15, 5.75, 0.72, 8)), mats.stoneMat);
     outerPlinth.position.y = -0.05;
     outerPlinth.receiveShadow = true;
-    outerPlinth.castShadow = true;
 
     const basinWall = new THREE.Mesh(track(new THREE.CylinderGeometry(4.78, 4.95, 0.68, 16)), mats.stoneMat);
     basinWall.position.y = 0.42;
     basinWall.receiveShadow = true;
-    basinWall.castShadow = true;
 
     const rimTorus = new THREE.Mesh(track(new THREE.TorusGeometry(4.56, 0.2, 10, 24)), mats.stoneMat);
     rimTorus.rotation.x = Math.PI / 2;
@@ -866,7 +953,7 @@ function buildSingleLandmark(
     }
 
     // 6. Rising Luminous Aether Particles
-    const particleCount = 36;
+    const particleCount = 20;
     const pPositions = new Float32Array(particleCount * 3);
     const particleBase = new Float32Array(particleCount * 3);
     for (let p = 0; p < particleCount; p++) {
@@ -894,12 +981,6 @@ function buildSingleLandmark(
       }),
     );
     const particles = new THREE.Points(pGeo, pMat);
-
-    // 7. Dual Sanctuary PointLights + Floating Landmark Label
-    const crystalLight = new THREE.PointLight(0x38bdf8, 4.2, 22, 1.6);
-    crystalLight.position.set(0, 5.6, 0);
-    const goldLight = new THREE.PointLight(0xfbbf24, 2.0, 14, 1.6);
-    goldLight.position.set(0, 2.8, 0);
 
     const fountainLabelTex = track(
       createFloatingLabelTexture('หอคริสตัลแห่งสเตมิน่า', '#38bdf8', 'เขตปลอดภัย · ฟื้นฟูพลังชีวิตอัตโนมัติ'),
@@ -933,12 +1014,13 @@ function buildSingleLandmark(
       goldHalo,
       cyanHalo,
       particles,
-      crystalLight,
-      goldLight,
       fountainLabel,
     );
 
     fountainAnimators.push({
+      group: g,
+      x: lm.x,
+      z: lm.z,
       mainCrystal,
       innerCore,
       goldHalo,
@@ -948,8 +1030,6 @@ function buildSingleLandmark(
       satellites,
       particles,
       particleBase,
-      crystalLight,
-      goldLight,
     });
 
     platforms.push({ kind: 'cylinder', x: lm.x, z: lm.z, radius: 4.8, topY: gy + 0.68 });
@@ -1087,7 +1167,6 @@ function buildSingleLandmark(
       causewaySlab.position.set(0, topLocalY - 0.8, slabZ);
       causewaySlab.rotation.x = pitchX;
       causewaySlab.receiveShadow = true;
-      causewaySlab.castShadow = true;
       g.add(causewaySlab);
 
       // Register walkable surface so feet follow the stone pavers seamlessly
@@ -1113,7 +1192,6 @@ function buildSingleLandmark(
           curb.position.set(curbX, topLocalY - 0.72, slabZ);
           curb.rotation.x = pitchX;
           curb.receiveShadow = true;
-          curb.castShadow = true;
           g.add(curb);
         }
       }
@@ -1128,7 +1206,6 @@ function buildSingleLandmark(
 
         const plinth = new THREE.Mesh(track(new THREE.CylinderGeometry(0.62, 0.74, 1.2, 6)), mats.darkRockMat);
         plinth.position.set(bx, localBaseY - 0.22, zOff);
-        plinth.castShadow = true;
         plinth.receiveShadow = true;
 
         const post = new THREE.Mesh(track(new THREE.CylinderGeometry(0.3, 0.48, 2.55, 6)), mats.stoneMat);
@@ -1147,7 +1224,7 @@ function buildSingleLandmark(
 
     // Cave Entrance Overhead Guide Signpost
     const signBannerTex = track(
-      createFloatingLabelTexture('ทางเข้าถ้ำปีศาจ', '#f87171', 'มอนสเตอร์ Lv.18–31'),
+      createFloatingLabelTexture('ทางเข้าถ้ำปีศาจ', '#f87171', 'มอนสเตอร์ Lv.20–31'),
     );
     const signSprite = new THREE.Sprite(
       track(
@@ -1161,10 +1238,6 @@ function buildSingleLandmark(
     signSprite.position.set(0, 7.6, 2.8);
     signSprite.scale.set(6.4, 1.55, 1);
     g.add(signSprite);
-
-    const caveMouthLight = new THREE.PointLight(0xf97316, 4.5, 22, 1.6);
-    caveMouthLight.position.set(0, 4.2, 4.5);
-    g.add(caveMouthLight);
     return;
   }
 
@@ -1207,7 +1280,6 @@ function buildSingleLandmark(
       slab.position.set(0, topLocalY - 0.725, slabZ);
       slab.rotation.x = pitchX;
       slab.receiveShadow = true;
-      slab.castShadow = true;
       g.add(slab);
 
       platforms.push({
@@ -1254,7 +1326,7 @@ function buildSingleLandmark(
     }
 
     const graveSignTex = track(
-      createFloatingLabelTexture('สุสานป่าลึก (ป่าร้างวิญญาณ)', '#c084fc', 'มอนสเตอร์ Lv.36–50'),
+      createFloatingLabelTexture('สุสานป่าลึก (ป่าร้างวิญญาณ)', '#c084fc', 'มอนสเตอร์ Lv.33–50'),
     );
     const graveSign = new THREE.Sprite(
       track(
@@ -1288,6 +1360,207 @@ function buildSingleLandmark(
     g.add(pillar, vein);
     colliders.push({ x: lm.x, z: lm.z, radius: 2.0 });
     return;
+  }
+
+  if (lm.kind === 'village_crystal_mine') {
+  // Fenced Crystal Mining Enclosure at back of village with wide front entrance & 5 crystal ore piles
+  const halfW = 10.0;
+  const halfD = 8.0;
+  const gateHalfW = 2.4;
+
+  const postGeo = track(new THREE.BoxGeometry(0.32, 1.55, 0.32));
+  const postCapGeo = track(new THREE.BoxGeometry(0.42, 0.14, 0.42));
+  const railGeo = track(new THREE.BoxGeometry(1, 0.14, 0.12));
+
+  const placeFencePost = (lx: number, lz: number): number => {
+    const [wx, wz] = localToWorldXZ(lm.x, lm.z, lm.rotY, lx, lz);
+    const wy = groundHeightAt(wx, wz, biome);
+    const ly = wy - gy;
+    const post = new THREE.Mesh(postGeo, mats.timberMat);
+    post.position.set(lx, ly + 0.72, lz);
+    post.castShadow = true;
+    post.receiveShadow = true;
+    const cap = new THREE.Mesh(postCapGeo, mats.stoneMat);
+    cap.position.set(lx, ly + 1.52, lz);
+    g.add(post, cap);
+    return ly;
+  };
+
+  const buildFenceSegment = (
+    x1: number,
+    z1: number,
+    x2: number,
+    z2: number,
+    steps: number,
+  ) => {
+    const ptsY: number[] = [];
+    for (let s = 0; s <= steps; s++) {
+      const f = s / steps;
+      const px = THREE.MathUtils.lerp(x1, x2, f);
+      const pz = THREE.MathUtils.lerp(z1, z2, f);
+      ptsY.push(placeFencePost(px, pz));
+      if (s < steps) {
+        const mx = THREE.MathUtils.lerp(x1, x2, (s + 0.5) / steps);
+        const mz = THREE.MathUtils.lerp(z1, z2, (s + 0.5) / steps);
+        const [wx, wz] = localToWorldXZ(lm.x, lm.z, lm.rotY, mx, mz);
+        colliders.push({ x: wx, z: wz, radius: 0.65 });
+      }
+      const [wxP, wzP] = localToWorldXZ(lm.x, lm.z, lm.rotY, px, pz);
+      colliders.push({ x: wxP, z: wzP, radius: 0.45 });
+    }
+    const segLen = Math.hypot(x2 - x1, z2 - z1) / steps;
+    const angY = Math.atan2(z2 - z1, x2 - x1);
+    for (let s = 0; s < steps; s++) {
+      const mx = THREE.MathUtils.lerp(x1, x2, (s + 0.5) / steps);
+      const mz = THREE.MathUtils.lerp(z1, z2, (s + 0.5) / steps);
+      const my = (ptsY[s] + ptsY[s + 1]) * 0.5;
+      for (const hOff of [0.55, 1.15]) {
+        const rail = new THREE.Mesh(railGeo, mats.woodMat);
+        rail.position.set(mx, my + hOff, mz);
+        rail.scale.x = segLen;
+        rail.rotation.y = -angY;
+        rail.castShadow = true;
+        g.add(rail);
+      }
+    }
+  };
+
+  // Back fence, Left fence, Right fence, and Front Left + Front Right leaving open entrance [-2.4, +2.4]
+  buildFenceSegment(-halfW, halfD, halfW, halfD, 8);
+  buildFenceSegment(-halfW, -halfD, -halfW, halfD, 6);
+  buildFenceSegment(halfW, -halfD, halfW, halfD, 6);
+  buildFenceSegment(-halfW, -halfD, -gateHalfW, -halfD, 3);
+  buildFenceSegment(gateHalfW, -halfD, halfW, -halfD, 3);
+
+  // Entrance Timber Pillars + Lanterns + Signpost
+  const gatePostGeo = track(new THREE.BoxGeometry(0.46, 3.2, 0.46));
+  for (const gx of [-gateHalfW, gateHalfW]) {
+    const [wx, wz] = localToWorldXZ(lm.x, lm.z, lm.rotY, gx, -halfD);
+    const ly = groundHeightAt(wx, wz, biome) - gy;
+    const gp = new THREE.Mesh(gatePostGeo, mats.timberMat);
+    gp.position.set(gx, ly + 1.55, -halfD);
+    gp.castShadow = true;
+    const lantern = new THREE.Mesh(track(new THREE.OctahedronGeometry(0.24, 0)), mats.lanternGlowMat);
+    lantern.position.set(gx, ly + 3.28, -halfD);
+    g.add(gp, lantern);
+  }
+  const crossbeam = new THREE.Mesh(track(new THREE.BoxGeometry(gateHalfW * 2 + 0.9, 0.34, 0.42)), mats.timberMat);
+  crossbeam.position.set(0, 3.12, -halfD);
+  crossbeam.castShadow = true;
+  g.add(crossbeam);
+
+  const mineLabelTex = track(createFloatingLabelTexture('เหมืองแร่ผนึกคริสตั้น', '#38bdf8', 'ขุด 5วิ (ถุงมือ 3วิ) · ระบบออโต้ขุด'));
+  const mineLabelMat = track(new THREE.SpriteMaterial({ map: mineLabelTex, transparent: true, depthWrite: false }));
+  const mineLabel = new THREE.Sprite(mineLabelMat);
+  mineLabel.position.set(0, 4.35, -halfD);
+  mineLabel.scale.set(5.4, 1.3, 1);
+  g.add(mineLabel);
+
+  // 5 Crystal Ore Piles inside the fenced yard
+  const crystalMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x7ef9ff,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 1.35,
+      roughness: 0.16,
+      metalness: 0.32,
+      flatShading: true,
+    }),
+  );
+  const goldVeinMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xfde047,
+      emissive: 0xd97706,
+      emissiveIntensity: 0.95,
+      roughness: 0.25,
+      metalness: 0.65,
+      flatShading: true,
+    }),
+  );
+  const oreOffsets: Array<[number, number]> = [
+    [-5.8, -3.2],
+    [5.8, -3.2],
+    [0.0, 0.4],
+    [-5.4, 4.4],
+    [5.4, 4.4],
+  ];
+  const baseRockGeo = track(new THREE.DodecahedronGeometry(0.92, 0));
+  const crystalSpireGeo = track(new THREE.ConeGeometry(0.22, 1.15, 5));
+  const goldNuggetGeo = track(new THREE.OctahedronGeometry(0.16, 0));
+  const haloRingGeo = track(new THREE.RingGeometry(1.15, 1.38, 28));
+
+  oreOffsets.forEach(([ox, oz], idx) => {
+    const [wx, wz] = localToWorldXZ(lm.x, lm.z, lm.rotY, ox, oz);
+    const wy = groundHeightAt(wx, wz, biome);
+    const ly = wy - gy;
+
+    const oreGroup = new THREE.Group();
+    oreGroup.position.set(ox, ly, oz);
+    g.add(oreGroup);
+
+    // Granite base mound
+    const mound = new THREE.Mesh(baseRockGeo, mats.darkRockMat);
+    mound.scale.set(1.15, 0.55, 1.05);
+    mound.position.y = 0.25;
+    mound.rotation.y = idx * 1.1;
+    mound.castShadow = true;
+    mound.receiveShadow = true;
+    oreGroup.add(mound);
+
+    const crystals: THREE.Mesh[] = [];
+    for (let c = 0; c < 5; c++) {
+      const ang = (c / 5) * Math.PI * 2 + idx * 0.5;
+      const dist = c === 0 ? 0.05 : 0.42;
+      const spireMat = track(crystalMat.clone());
+      const spire = new THREE.Mesh(crystalSpireGeo, spireMat);
+      const hScale = c === 0 ? 1.28 : 0.72 + (c % 2) * 0.26;
+      spire.scale.set(0.85, hScale, 0.85);
+      spire.position.set(Math.cos(ang) * dist, 0.52 + hScale * 0.34, Math.sin(ang) * dist);
+      spire.rotation.set(Math.sin(ang) * 0.28, ang, -Math.cos(ang) * 0.28);
+      spire.castShadow = true;
+      oreGroup.add(spire);
+      crystals.push(spire);
+
+      // Matching golden flecks embedded around the crystal seams
+      if (c > 0) {
+        const gAng = ang + 0.42;
+        const nugget = new THREE.Mesh(goldNuggetGeo, goldVeinMat);
+        nugget.position.set(Math.cos(gAng) * 0.62, 0.38 + (c % 2) * 0.14, Math.sin(gAng) * 0.62);
+        nugget.rotation.set(ang, gAng, 0.4);
+        nugget.scale.set(1.1, 0.85, 0.9);
+        oreGroup.add(nugget);
+      }
+    }
+
+    const haloMat = track(
+      new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.48,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    const haloRing = new THREE.Mesh(haloRingGeo, haloMat);
+    haloRing.rotation.x = -Math.PI * 0.5;
+    haloRing.position.y = 0.08;
+    oreGroup.add(haloRing);
+
+    colliders.push({ x: wx, z: wz, radius: 1.02 });
+    miningOres.push({
+      id: `village_ore_${idx + 1}`,
+      name: `กองแร่ผนึกคริสตั้น #${idx + 1}`,
+      x: wx,
+      y: wy,
+      z: wz,
+      group: oreGroup,
+      crystals,
+      haloRing,
+      hitFlash: 0,
+    });
+  });
+  return;
   }
 
   // ghost_crypt
@@ -1336,7 +1609,6 @@ function buildPortalGate(
   const dais = new THREE.Mesh(track(new THREE.CylinderGeometry(2.85, 3.35, 1.05, 16)), stoneMat);
   dais.position.y = -0.26;
   dais.receiveShadow = true;
-  dais.castShadow = true;
   group.add(dais);
 
   const daisTrim = new THREE.Mesh(track(new THREE.TorusGeometry(2.75, 0.08, 8, 32)), goldTrimMat);
@@ -1469,7 +1741,7 @@ function buildPortalGate(
   innerDisc.position.set(0, 2.28, -0.02);
 
   // 5. Rising Swirling Portal Energy Particles
-  const pCount = 24;
+  const pCount = 14;
   const pPosArr = new Float32Array(pCount * 3);
   const particleBase = new Float32Array(pCount * 3);
   for (let p = 0; p < pCount; p++) {
@@ -1498,9 +1770,6 @@ function buildPortalGate(
   );
   const particles = new THREE.Points(pGeo, pMat);
 
-  const light = new THREE.PointLight(colorNum, 4.8, 18, 1.6);
-  light.position.set(0, 2.4, 0.9);
-
   const labelTex = track(createFloatingLabelTexture(`ประตูวาป: ${pDef.label}`, pDef.colorHex));
   const labelMat = track(
     new THREE.SpriteMaterial({
@@ -1513,9 +1782,12 @@ function buildPortalGate(
   labelSprite.position.set(0, 5.85, 0);
   labelSprite.scale.set(5.2, 0.98, 1);
 
-  group.add(outerRing, innerRing, vortexDisc, innerDisc, particles, light, labelSprite);
+  group.add(outerRing, innerRing, vortexDisc, innerDisc, particles, labelSprite);
 
   portalSpinners.push({
+    group,
+    x: pDef.x,
+    z: pDef.z,
     outerRing,
     innerRing,
     vortexDisc,
@@ -1524,7 +1796,6 @@ function buildPortalGate(
     finials,
     particles,
     particleBase,
-    light,
   });
 
   return {

@@ -15,7 +15,10 @@ type DropSpriteKey =
   | 'mana_shard'
   | 'ancient_key'
   | 'magic_scroll'
-  | 'beast_trophy';
+  | 'beast_trophy'
+  | 'upgrade_stone_normal'
+  | 'upgrade_stone_high'
+  | 'upgrade_stone_super';
 
 interface SpritePreset {
   url?: string;
@@ -109,6 +112,27 @@ const DROP_SPRITE_PRESETS: Record<DropSpriteKey, SpritePreset> = {
     baseY: 0.44,
     bobAmp: 0.07,
   },
+  upgrade_stone_normal: {
+    url: '/ui/drops/upgrade-stone-normal.webp',
+    width: 0.72,
+    height: 0.72,
+    baseY: 0.50,
+    bobAmp: 0.075,
+  },
+  upgrade_stone_high: {
+    url: '/ui/drops/upgrade-stone-high.webp',
+    width: 0.76,
+    height: 0.76,
+    baseY: 0.52,
+    bobAmp: 0.08,
+  },
+  upgrade_stone_super: {
+    url: '/ui/drops/upgrade-stone-super.webp',
+    width: 0.82,
+    height: 0.82,
+    baseY: 0.54,
+    bobAmp: 0.085,
+  },
 };
 
 interface DropNode {
@@ -137,11 +161,25 @@ function getDropVisualSpec(drop: NetworkWorldDrop): {
   if (drop.kind === 'gear_piece' && drop.gearTier && drop.gearPiece) {
     const def = ARMOR_SET_DEFS[drop.gearTier];
     const color =
-      drop.gearTier === 'kings2' ? 0x38bdf8 : drop.gearTier === 'kings1' ? 0xfbbf24 : 0xe2e8f0;
+      drop.gearTier === 'lv50'
+        ? 0xfb7185
+        : drop.gearTier === 'lv40'
+          ? 0xfbbf24
+          : drop.gearTier === 'lv30'
+            ? 0xc084fc
+            : drop.gearTier === 'lv20'
+              ? 0x38bdf8
+              : drop.gearTier === 'lv10'
+                ? 0x86efac
+                : 0xe2e8f0;
+    const plusText = drop.upgradePlus && drop.upgradePlus > 0 ? ` +${drop.upgradePlus}` : '';
     return {
       color,
-      text: `${PIECE_SLOT_LABEL_TH[drop.gearPiece]} Lv.${def.requiredLevel}`,
-      spriteKey: drop.gearTier === 'kings2' ? 'chest_open' : 'chest_closed',
+      text: `${PIECE_SLOT_LABEL_TH[drop.gearPiece]} Lv.${def.requiredLevel}${plusText}`,
+      spriteKey:
+        drop.gearTier === 'lv30' || drop.gearTier === 'lv40' || drop.gearTier === 'lv50'
+          ? 'chest_open'
+          : 'chest_closed',
     };
   }
   if (drop.kind === 'boss_core') {
@@ -164,6 +202,15 @@ function getDropVisualSpec(drop: NetworkWorldDrop): {
   }
   if (drop.kind === 'beast_trophy') {
     return { color: 0xfb923c, text: `เขี้ยวอสูร x${drop.amount}`, spriteKey: 'beast_trophy' };
+  }
+  if (drop.kind === 'upgrade_stone_normal') {
+    return { color: 0xcbd5e1, text: `หินสกัดธรรมดา x${drop.amount}`, spriteKey: 'upgrade_stone_normal' };
+  }
+  if (drop.kind === 'upgrade_stone_high') {
+    return { color: 0xc084fc, text: `หินสกัดระดับสูง x${drop.amount}`, spriteKey: 'upgrade_stone_high' };
+  }
+  if (drop.kind === 'upgrade_stone_super') {
+    return { color: 0xfde047, text: `หินซุปเปอร์ x${drop.amount}`, spriteKey: 'upgrade_stone_super' };
   }
   const spriteKey: DropSpriteKey =
     drop.amount >= 85

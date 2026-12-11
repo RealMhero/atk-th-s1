@@ -19,7 +19,7 @@ export function buildShrineAndCastle(
   mapData: WorldMapData,
   colliders: WorldCollider[],
   platforms: WalkablePlatform[],
-  crystals: InteractiveCrystal[],
+  _crystals: InteractiveCrystal[],
   track: TrackDisposableFn,
 ): ShrineAndCastleController {
   const biome = mapData.biome;
@@ -74,7 +74,6 @@ export function buildShrineAndCastle(
       const stepH = st.yTop + 0.35;
       const stepMesh = new THREE.Mesh(track(new THREE.BoxGeometry(st.w, stepH, st.d)), stoneMat);
       stepMesh.position.set(0, st.yTop - stepH * 0.5, st.zOff);
-      stepMesh.castShadow = true;
       stepMesh.receiveShadow = true;
       shrineGroup.add(stepMesh);
       platforms.push({
@@ -109,7 +108,6 @@ export function buildShrineAndCastle(
         );
         slab.position.set(site.x, baseY + tierTopOffset - tierHeight * 0.5, site.z);
         slab.rotation.y = site.yaw;
-        slab.castShadow = true;
         slab.receiveShadow = true;
         scene.add(slab);
         platforms.push({
@@ -127,7 +125,6 @@ export function buildShrineAndCastle(
           const stepMesh = new THREE.Mesh(track(new THREE.BoxGeometry(2.1, 0.72, 1.35)), stoneMat);
           stepMesh.position.set(sx, stepTop - 0.36, sz);
           stepMesh.rotation.y = site.yaw;
-          stepMesh.castShadow = true;
           stepMesh.receiveShadow = true;
           scene.add(stepMesh);
           platforms.push({
@@ -167,62 +164,7 @@ export function buildShrineAndCastle(
     shrineGroup.add(archBeam);
   }
 
-  // Interactive Punchable Mana Crystals (present across all maps!)
-  const crystalPositions = mapData.crystalCoords;
-  const pedestalGeo = track(new THREE.CylinderGeometry(0.55, 0.75, 0.85, 8));
-  const crystalGeo = track(new THREE.OctahedronGeometry(0.62, 0));
-  crystalGeo.scale(0.85, 1.55, 0.85);
-
-  crystalPositions.forEach((cr, i) => {
-    const cx = cr.x;
-    const cz = cr.z;
-    const onShrine = showShrineAndCastle && Math.hypot(cx - shrineX, cz - shrineZ) < 1.5;
-    const gy = groundHeightAt(cx, cz, biome) + (onShrine ? 0.8 : 0);
-    const cGroup = new THREE.Group();
-    cGroup.position.set(cx, gy, cz);
-    scene.add(cGroup);
-
-    const ped = new THREE.Mesh(pedestalGeo, stoneMat);
-    ped.position.y = 0.42;
-    ped.castShadow = true;
-    ped.receiveShadow = true;
-    cGroup.add(ped);
-
-    const defaultColor = biome === 'demon_cave' ? 0xfb7185 : biome === 'ghost_wasteland' ? 0xc084fc : 0x67e8f9;
-    const defaultEmissive = biome === 'demon_cave' ? 0xe11d48 : biome === 'ghost_wasteland' ? 0x9333ea : 0x06b6d4;
-    const cMat = track(
-      new THREE.MeshPhysicalMaterial({
-        color: cr.isGolden ? 0xfde047 : defaultColor,
-        emissive: cr.isGolden ? 0xf59e0b : defaultEmissive,
-        emissiveIntensity: 0.95,
-        roughness: 0.14,
-        metalness: 0.1,
-        clearcoat: 1.0,
-      }),
-    );
-    const cMesh = new THREE.Mesh(crystalGeo, cMat);
-    cMesh.position.y = 1.85;
-    cMesh.castShadow = true;
-    cGroup.add(cMesh);
-
-    let ptLight: THREE.PointLight | null = null;
-    if (i < 3) {
-      ptLight = new THREE.PointLight(cr.isGolden ? 0xfbbf24 : defaultColor, 3.2, 11, 2);
-      ptLight.position.y = 2.0;
-      cGroup.add(ptLight);
-    }
-
-    colliders.push({ x: cx, z: cz, radius: 0.78 });
-    crystals.push({
-      group: cGroup,
-      crystalMesh: cMesh,
-      light: ptLight,
-      position: new THREE.Vector3(cx, gy + 1.6, cz),
-      hitVelocity: 0,
-      hitFlash: 0,
-      baseY: 1.85,
-    });
-  });
+  // Interactive map crystals have been removed for smoother performance across all maps.
 
   // Floating Sky Castle (only in ป่าใต้ภูเขาสวรรค์!)
   let castleRoot: THREE.Group | null = null;
@@ -330,7 +272,7 @@ export function buildShrineAndCastle(
         depthWrite: false,
       }),
     );
-    const waterfall = new THREE.Mesh(track(new THREE.PlaneGeometry(3.4, 34, 1, 8)), waterfallMat);
+    const waterfall = new THREE.Mesh(track(new THREE.PlaneGeometry(3.4, 34, 1, 1)), waterfallMat);
     waterfall.position.set(-14, -17, 16);
     waterfall.rotation.y = 0.45;
     castleRoot.add(waterfall);
@@ -411,27 +353,27 @@ export function buildShrineAndCastle(
     skyBridge.rotation.y = -0.22;
     castleRoot.add(skyBridge);
 
-    haloRing1 = new THREE.Mesh(track(new THREE.TorusGeometry(9.2, 0.24, 10, 48)), castleGoldMat);
+    haloRing1 = new THREE.Mesh(track(new THREE.TorusGeometry(9.2, 0.24, 8, 24)), castleGoldMat);
     haloRing1.position.y = 29;
     haloRing1.rotation.x = Math.PI * 0.42;
     castleRoot.add(haloRing1);
 
-    haloRing2 = new THREE.Mesh(track(new THREE.TorusGeometry(6.5, 0.18, 10, 40)), manaCoreMat);
+    haloRing2 = new THREE.Mesh(track(new THREE.TorusGeometry(6.5, 0.18, 8, 20)), manaCoreMat);
     haloRing2.position.y = 33;
     haloRing2.rotation.x = -Math.PI * 0.36;
     castleRoot.add(haloRing2);
 
     const orbitRockGeo = track(new THREE.DodecahedronGeometry(1.4, 0));
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 4; i++) {
       const m = new THREE.Mesh(orbitRockGeo, castleIslandRockMat);
-      m.scale.setScalar(0.6 + (i % 3) * 0.45);
+      m.scale.setScalar(0.75 + (i % 2) * 0.45);
       castleRoot.add(m);
       orbitRocks.push({
         mesh: m,
-        radius: 26 + (i % 3) * 5.5,
-        speed: 0.18 + (i % 4) * 0.06,
-        phase: (i / 8) * Math.PI * 2,
-        yOff: -12 + (i % 4) * 5.5,
+        radius: 26 + (i % 2) * 6.0,
+        speed: 0.18 + (i % 3) * 0.06,
+        phase: (i / 4) * Math.PI * 2,
+        yOff: -12 + (i % 3) * 6.0,
       });
     }
   }
@@ -453,28 +395,6 @@ export function buildShrineAndCastle(
             Math.sin(ang) * r.radius,
           );
           r.mesh.rotation.y += dt * 0.4;
-        }
-      }
-
-      for (let i = 0; i < crystals.length; i++) {
-        const cr = crystals[i];
-        if (!freezeScenery || cr.hitFlash > 0) {
-          cr.crystalMesh.rotation.y += dt * ((freezeScenery ? 0 : 1.1) + cr.hitFlash * 8.0);
-        }
-        if (!freezeScenery) {
-          cr.crystalMesh.position.y = cr.baseY + Math.sin(sceneryClock * 2.2 + cr.position.x) * 0.14;
-        }
-        if (cr.hitFlash > 0) {
-          cr.hitFlash = Math.max(0, cr.hitFlash - dt * 2.8);
-          const mat = cr.crystalMesh.material as THREE.MeshPhysicalMaterial;
-          mat.emissiveIntensity = 0.95 + cr.hitFlash * 2.8;
-          cr.crystalMesh.scale.setScalar(1 + cr.hitFlash * 0.24);
-          if (cr.light) cr.light.intensity = 3.2 + cr.hitFlash * 7.5;
-        }
-        if (Math.abs(cr.hitVelocity) > 0.001 || Math.abs(cr.crystalMesh.rotation.z) > 0.001) {
-          const springForce = -110 * cr.crystalMesh.rotation.z - 8 * cr.hitVelocity;
-          cr.hitVelocity += springForce * dt;
-          cr.crystalMesh.rotation.z += cr.hitVelocity * dt;
         }
       }
     },

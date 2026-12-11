@@ -20,8 +20,8 @@ export function buildWorldVfx(
   track: TrackDisposableFn,
   biome: MapBiome = 'heaven_forest',
 ): WorldVfxController {
-  // 7. Ambient Magical Forest Fireflies / Cave Embers / Spectral Wisps
-  const fireflyCount = 260;
+  // 7. Ambient Magical Forest Fireflies / Cave Embers / Spectral Wisps (trimmed for smooth FPS)
+  const fireflyCount = 96;
   const ffPositions = new Float32Array(fireflyCount * 3);
   const ffPhases = new Float32Array(fireflyCount);
   const ffBaseY = new Float32Array(fireflyCount);
@@ -260,16 +260,16 @@ export function buildWorldVfx(
         fireflies.visible = false;
         activeFireflyCount = 0;
       } else if (quality === 'medium') {
-        activeMaxSparks = 76;
-        sparkScaleFactor = 0.72;
+        activeMaxSparks = 64;
+        sparkScaleFactor = 0.68;
         fireflies.visible = true;
-        activeFireflyCount = 120;
+        activeFireflyCount = 48;
         ffGeo.setDrawRange(0, activeFireflyCount);
       } else {
         activeMaxSparks = maxSparks;
         sparkScaleFactor = 1.0;
         fireflies.visible = true;
-        activeFireflyCount = isMobile ? 160 : fireflyCount;
+        activeFireflyCount = isMobile ? 64 : fireflyCount;
         ffGeo.setDrawRange(0, activeFireflyCount);
       }
       if (sparks.length > activeMaxSparks) {

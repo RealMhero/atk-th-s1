@@ -1,12 +1,17 @@
 import * as THREE from 'three';
-import { buildMonsterRig, type BuiltMonsterRig } from './monsterRigBuilder';
+import type { NetworkMonsterState } from '../shared/multiplayer';
+import {
+  instantiateMonsterGlbModel,
+  type MonsterAnimUniforms,
+  onMonsterGlbReady,
+  preloadMonsterGlbFile,
+} from './monsterGlbModels';
 import {
   MONSTER_TIER_STATS,
   type MonsterKind,
   type MonsterTierStats,
 } from './progression';
 import { groundHeightAt, PLAYABLE_RADIUS } from './terrain';
-import type { NetworkMonsterState } from '../shared/multiplayer';
 import type { ProceduralTexturePack } from './textures';
 import type { WorldCollider } from './world';
 
@@ -36,6 +41,10 @@ export interface MonsterAttackEvent {
   level: number;
   attackMult: number;
   isBossSlam?: boolean;
+  isRanged?: boolean;
+  targetPos?: THREE.Vector3;
+  vfxColorHex?: number;
+  projectileSpeed?: number;
 }
 
 function shortestAngleDiff(from: number, to: number): number {
@@ -44,13 +53,16 @@ function shortestAngleDiff(from: number, to: number): number {
   return diff - Math.PI;
 }
 
-const _toPlayer = new THREE.Vector3();
-const _toHome = new THREE.Vector3();
-
 function smoothstep01(edge0: number, edge1: number, x: number): number {
   const t = THREE.MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
 }
+
+const _toPlayer = new THREE.Vector3();
+const _toHome = new THREE.Vector3();
+const _muzzleWorld = new THREE.Vector3();
+const _targetWorld = new THREE.Vector3();
+const _baseEmissiveScratch = new THREE.Color();
 
 const levelLabelTexCache = new Map<string, THREE.CanvasTexture>();
 
@@ -66,7 +78,7 @@ function getSharedLevelLabelTexture(name: string, level: number, isBoss: boolean
   ctx.clearRect(0, 0, 320, 64);
 
   ctx.fillStyle = isBoss ? 'rgba(69, 10, 10, 0.92)' : 'rgba(15, 18, 28, 0.88)';
-  ctx.strokeStyle = isBoss ? '#fbbf24' : level >= 20 ? '#c084fc' : level >= 10 ? '#f87171' : '#fcd34d';
+  ctx.strokeStyle = isBoss ? '#fbbf24' : level >= 33 ? '#c084fc' : level >= 20 ? '#f87171' : '#fcd34d';
   ctx.lineWidth = 4;
   ctx.beginPath();
   ctx.roundRect(8, 8, 304, 48, 12);
@@ -220,21 +232,50 @@ export class DemonMonster {
   public state: MonsterAIState = 'patrol';
   public autoRespawn = true;
 
-  private rig: BuiltMonsterRig;
-  private basePelvisY: number;
+  // Rigid stretch-free GLB animation hierarchy (no non-uniform scaling anywhere)
+  private scaleRoot: THREE.Group;
+  private hoverPivot: THREE.Group;
+  private groundPivot: THREE.Group;
+  private centerPivot: THREE.Group;
+  private modelOffsetPivot: THREE.Group;
+  private yawAlignGroup: THREE.Group;
+  private headAnchor: THREE.Object3D;
+  private muzzleAnchor: THREE.Object3D;
+
+  private glbMeshes: THREE.Mesh[] = [];
+  private glbMaterials: THREE.MeshStandardMaterial[] = [];
+  private glbBaseEmissives: THREE.Color[] = [];
+  private animUniforms: MonsterAnimUniforms | null = null;
+  private glbReadyUnsub: (() => void) | null = null;
+  private centerPivotY: number;
+  private inPlayerSight = true;
+  private castShadowEnabled = true;
+
+  // Attack & Telegraph VFX
   private swipeArcMesh: THREE.Mesh;
   private swipeMat: THREE.ShaderMaterial;
-  private attackLight: THREE.PointLight;
-  private attackLightIntensity = 0;
+  private windupRingMesh: THREE.Mesh;
+  private windupRingMat: THREE.MeshBasicMaterial;
+  private attackBurstRingMesh: THREE.Mesh;
+  private attackBurstRingMat: THREE.MeshBasicMaterial;
+  private chargeOrbGroup: THREE.Group;
+  private chargeOrbCore: THREE.Mesh;
+  private chargeOrbHalo: THREE.Mesh;
+  private chargeOrbMat: THREE.MeshBasicMaterial;
+  private chargeHaloMat: THREE.MeshBasicMaterial;
+
+  // Target & Status UI
   private hpBarGroup: THREE.Group;
   private hpBarFill: THREE.Mesh;
   private targetLockRing: THREE.Mesh;
   private isLocked = false;
 
+  // Animation & AI state
   private gaitPhase = Math.random() * Math.PI * 2;
   private animTime = Math.random() * 10;
   private patrolAngle = Math.random() * Math.PI * 2;
-  private patrolTimer = 1.5 + Math.random() * 2;
+  private patrolTimer = 2.2 + Math.random() * 2.5;
+  private holdingRange = false;
   private stateTimer = 0;
   private attackCooldown = 0;
   private attackSwingHand: 'left' | 'right' = 'right';
@@ -242,18 +283,34 @@ export class DemonMonster {
   private bossSlamMode = false;
   private attackHitFired = false;
   private hitFlash = 0;
+  private spawnFade = 1;
   private knockbackVel = new THREE.Vector3();
+
+  // Smooth locomotion & network dead-reckoning state (prevents 20Hz stepping jitter)
+  private netInitialized = false;
+  private netLastX = 0;
+  private netLastZ = 0;
+  private netEstVx = 0;
+  private netEstVz = 0;
+  private netPacketAge = 0;
+  private netLastPacketMs = 0;
+  private smoothedSpeed = 0;
+  private walkAmp = 0;
+  private windupAnim = 0;
+  private strikeAnim = 0;
+  private hitRecoilAnim = 0;
+
   private disposables: Array<{ dispose: () => void }> = [];
 
   constructor(
     spawnX: number,
     spawnZ: number,
     textures: ProceduralTexturePack,
-    kind: MonsterKind = 'lv3_leopard',
+    kind: MonsterKind = 'lv3_deer',
     initialGroundY?: number,
   ) {
     this.kind = kind;
-    this.stats = MONSTER_TIER_STATS[kind];
+    this.stats = MONSTER_TIER_STATS[kind] ?? MONSTER_TIER_STATS.lv3_deer;
     this.level = this.stats.level;
     this.name = this.stats.name;
     this.atk = this.stats.atk;
@@ -280,12 +337,64 @@ export class DemonMonster {
       return item;
     };
 
-    this.rig = buildMonsterRig(this.stats, textures, track);
-    this.basePelvisY = this.rig.pelvis.position.y;
-    this.group.add(this.rig.scaleRoot);
+    // Rigid nested pivot rig around ground contact & center-of-mass
+    this.centerPivotY = this.stats.targetHeight * 0.48;
+    this.scaleRoot = new THREE.Group();
+    this.hoverPivot = new THREE.Group();
+    this.hoverPivot.position.y = this.stats.hoverHeight;
+    this.groundPivot = new THREE.Group();
+    this.centerPivot = new THREE.Group();
+    this.centerPivot.position.y = this.centerPivotY;
+    this.modelOffsetPivot = new THREE.Group();
+    this.modelOffsetPivot.position.y = -this.centerPivotY;
+    this.yawAlignGroup = new THREE.Group();
+    this.yawAlignGroup.rotation.y = this.stats.yawOffset;
 
-    // Contact shadow disc
-    const shadowSize = this.stats.bodyRadius * 2.4;
+    this.group.add(this.scaleRoot);
+    this.scaleRoot.add(this.hoverPivot);
+    this.hoverPivot.add(this.groundPivot);
+    this.groundPivot.add(this.centerPivot);
+    this.centerPivot.add(this.modelOffsetPivot);
+    this.modelOffsetPivot.add(this.yawAlignGroup);
+
+    // Anchor references attached inside body hierarchy for crisp ray/target/muzzle tracking
+    this.headAnchor = new THREE.Object3D();
+    this.headAnchor.position.set(0, this.stats.targetHeight * 0.88, 0);
+    this.modelOffsetPivot.add(this.headAnchor);
+
+    const muzzleY =
+      this.stats.archetype === 'worm_boss'
+        ? this.stats.targetHeight * 0.68
+        : this.stats.targetHeight * 0.56;
+    const muzzleZ = Math.max(0.55, this.stats.bodyRadius * 0.92);
+    this.muzzleAnchor = new THREE.Object3D();
+    this.muzzleAnchor.position.set(0, muzzleY, muzzleZ);
+    this.modelOffsetPivot.add(this.muzzleAnchor);
+
+    // Attach normalized GLB model immediately if cached, or asynchronously when loaded
+    const attachModel = () => {
+      const inst = instantiateMonsterGlbModel(this.stats, track);
+      if (!inst) return false;
+      this.yawAlignGroup.add(inst.root);
+      this.glbMeshes = inst.meshes;
+      this.glbMaterials = inst.materials;
+      this.glbBaseEmissives = inst.materials.map((m) => m.emissive.clone());
+      this.animUniforms = inst.animUniforms;
+      for (let i = 0; i < this.glbMeshes.length; i++) {
+        this.glbMeshes[i].castShadow = this.castShadowEnabled;
+      }
+      return true;
+    };
+
+    if (!attachModel()) {
+      void preloadMonsterGlbFile(this.stats.glbFile);
+      this.glbReadyUnsub = onMonsterGlbReady(this.stats.glbFile, () => {
+        attachModel();
+      });
+    }
+
+    // Contact shadow disc (grounded regardless of hover height)
+    const shadowSize = Math.max(1.2, this.stats.bodyRadius * 2.5);
     const shadowGeo = track(new THREE.PlaneGeometry(shadowSize, shadowSize));
     shadowGeo.rotateX(-Math.PI / 2);
     const shadowMat = track(
@@ -293,35 +402,92 @@ export class DemonMonster {
         map: textures.contactShadow,
         transparent: true,
         depthWrite: false,
-        opacity: this.isBoss ? 0.68 : 0.5,
+        opacity: this.isBoss ? 0.68 : 0.48,
       }),
     );
     const shadow = new THREE.Mesh(shadowGeo, shadowMat);
     shadow.position.y = 0.03;
     this.group.add(shadow);
 
-    // Volumetric Swipe Crescent & Dynamic Attack PointLight
-    this.swipeMat = track(
-      createMonsterSwipeShaderMaterial(this.rig.swipeCoreColor, this.rig.swipeEdgeColor),
+    // Windup Ground Telegraph Ring (pulses smoothly before monster attacks)
+    const telegraphR = this.isBoss ? this.stats.bodyRadius * 1.45 : this.stats.bodyRadius * 1.25;
+    const windupGeo = track(new THREE.RingGeometry(telegraphR * 0.78, telegraphR, 36));
+    this.windupRingMat = track(
+      new THREE.MeshBasicMaterial({
+        color: this.stats.attackLightHex,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
     );
-    const swipeScale = this.isBoss ? 2.0 : 1.0;
-    const swipeGeo = track(buildMonsterCrescentGeo(0.62 * swipeScale, 1.38 * swipeScale, Math.PI * 0.96, 36, 5));
+    this.windupRingMesh = new THREE.Mesh(windupGeo, this.windupRingMat);
+    this.windupRingMesh.rotation.x = -Math.PI * 0.5;
+    this.windupRingMesh.position.set(0, 0.08, this.stats.combatStyle === 'ranged' ? 0 : 0.35);
+    this.windupRingMesh.visible = false;
+    this.group.add(this.windupRingMesh);
+
+    // Attack Impact / Shockwave Ring (expands cleanly during heavy strikes or boss slams)
+    const burstGeo = track(new THREE.RingGeometry(0.45, 0.9, 32));
+    this.attackBurstRingMat = track(
+      new THREE.MeshBasicMaterial({
+        color: this.stats.accentHex,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    this.attackBurstRingMesh = new THREE.Mesh(burstGeo, this.attackBurstRingMat);
+    this.attackBurstRingMesh.rotation.x = -Math.PI * 0.5;
+    this.attackBurstRingMesh.position.set(0, 0.11, this.stats.combatStyle === 'ranged' ? 0.4 : 0.75);
+    this.attackBurstRingMesh.visible = false;
+    this.group.add(this.attackBurstRingMesh);
+
+    // Volumetric Swipe Crescent (melee slash arc tuned to each monster's palette)
+    this.swipeMat = track(
+      createMonsterSwipeShaderMaterial(this.stats.vfxCoreColor, this.stats.vfxEdgeColor),
+    );
+    const swipeScale = this.isBoss ? 1.95 : Math.max(0.85, this.stats.targetHeight * 0.56);
+    const swipeGeo = track(buildMonsterCrescentGeo(0.58 * swipeScale, 1.36 * swipeScale, Math.PI * 0.96, 36, 5));
     this.swipeArcMesh = new THREE.Mesh(swipeGeo, this.swipeMat);
-    this.swipeArcMesh.position.set(0, this.stats.hpBarHeight * 0.48, 0.48 * this.stats.scale);
+    this.swipeArcMesh.position.set(
+      0,
+      this.stats.hoverHeight + this.stats.targetHeight * 0.52,
+      Math.max(0.5, this.stats.bodyRadius * 0.75),
+    );
     this.swipeArcMesh.rotation.set(Math.PI * 0.48, -0.34, 0.14);
     this.swipeArcMesh.visible = false;
     this.swipeArcMesh.frustumCulled = false;
     this.group.add(this.swipeArcMesh);
 
-    this.attackLight = new THREE.PointLight(
-      this.rig.attackLightHex,
-      0,
-      this.isBoss ? 11.5 : 5.6,
-      2,
+    // Ranged Attack Charge Orb (used by ranged monsters: Worm Boss Lv.31 & Demon Spirit Lv.44)
+    this.chargeOrbGroup = new THREE.Group();
+    this.chargeOrbGroup.visible = false;
+    this.muzzleAnchor.add(this.chargeOrbGroup);
+
+    const orbRadius = this.isBoss ? 0.42 : 0.24;
+    this.chargeOrbMat = track(
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.95,
+      }),
     );
-    this.attackLight.castShadow = false;
-    this.attackLight.position.set(0, this.stats.hpBarHeight * 0.55, 0.9);
-    this.group.add(this.attackLight);
+    this.chargeHaloMat = track(
+      new THREE.MeshBasicMaterial({
+        color: this.stats.attackLightHex,
+        transparent: true,
+        opacity: 0.65,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    this.chargeOrbCore = new THREE.Mesh(track(new THREE.SphereGeometry(orbRadius, 12, 10)), this.chargeOrbMat);
+    this.chargeOrbHalo = new THREE.Mesh(track(new THREE.SphereGeometry(orbRadius * 1.75, 12, 10)), this.chargeHaloMat);
+    this.chargeOrbGroup.add(this.chargeOrbHalo, this.chargeOrbCore);
 
     // Floating Overhead HP Bar + Level Crest Badge (shown only when locked & within range)
     this.hpBarGroup = new THREE.Group();
@@ -391,8 +557,12 @@ export class DemonMonster {
   }
 
   public getHeadWorldPos(out: THREE.Vector3): THREE.Vector3 {
-    this.rig.head.getWorldPosition(out);
-    out.y += 0.1 * this.stats.scale;
+    this.headAnchor.getWorldPosition(out);
+    return out;
+  }
+
+  public getMuzzleWorldPos(out: THREE.Vector3): THREE.Vector3 {
+    this.muzzleAnchor.getWorldPosition(out);
     return out;
   }
 
@@ -404,47 +574,155 @@ export class DemonMonster {
     this.state = 'patrol';
     this.stateTimer = 0;
     this.attackCooldown = 0.5;
+    this.holdingRange = false;
     this.hitFlash = 0;
+    this.spawnFade = 1;
     this.knockbackVel.set(0, 0, 0);
+    this.netInitialized = true;
+    this.netLastX = x;
+    this.netLastZ = z;
+    this.netEstVx = 0;
+    this.netEstVz = 0;
+    this.netPacketAge = 0;
+    this.smoothedSpeed = 0;
+    this.walkAmp = 0;
+    this.windupAnim = 0;
+    this.strikeAnim = 0;
+    this.hitRecoilAnim = 0;
+    this.resetHitEmissive();
+
     this.group.position.copy(this.position);
     this.group.rotation.set(0, this.yaw, 0);
     this.group.scale.setScalar(1);
-    this.group.visible = true;
-    this.rig.pelvis.position.y = this.basePelvisY;
-    this.rig.pelvis.rotation.set(0, 0, 0);
-    this.rig.waist.rotation.set(0, 0, 0);
-    this.rig.chest.rotation.set(0, 0, 0);
-    this.rig.neck.rotation.set(0, 0, 0);
-    this.rig.head.rotation.set(0, 0, 0);
-    this.rig.leftShoulder.rotation.set(0, 0, 0);
-    this.rig.rightShoulder.rotation.set(0, 0, 0);
-    this.rig.leftElbow.rotation.set(0, 0, 0);
-    this.rig.rightElbow.rotation.set(0, 0, 0);
-    this.rig.leftHip.rotation.set(0, 0, 0);
-    this.rig.rightHip.rotation.set(0, 0, 0);
-    this.rig.leftKnee.rotation.set(0, 0, 0);
-    this.rig.rightKnee.rotation.set(0, 0, 0);
-    this.rig.leftWing.rotation.set(0, 0, 0);
-    this.rig.leftWingTip.rotation.set(0, 0, 0);
-    this.rig.rightWing.rotation.set(0, 0, 0);
-    this.rig.rightWingTip.rotation.set(0, 0, 0);
-    this.rig.tail1.rotation.set(0, 0, 0);
-    this.rig.tail2.rotation.set(0, 0, 0);
-    this.rig.tail3.rotation.set(0, 0, 0);
-    for (let i = 0; i < this.rig.spiderLegs.length; i++) {
-      const side = i < 4 ? -1 : 1;
-      const idx = i % 4;
-      this.rig.spiderLegs[i].rotation.set(0, side * (0.68 - idx * 0.42), 0);
-      if (this.rig.spiderLegKnees[i]) {
-        this.rig.spiderLegKnees[i].rotation.set(0, 0, 0);
-      }
-    }
-    for (let i = 0; i < this.rig.wormSegments.length; i++) {
-      this.rig.wormSegments[i].rotation.set(0, 0, 0);
-    }
+    this.group.visible = this.inPlayerSight;
+
+    this.scaleRoot.scale.setScalar(1);
+    this.hoverPivot.position.set(0, this.stats.hoverHeight, 0);
+    this.groundPivot.position.set(0, 0, 0);
+    this.groundPivot.rotation.set(0, 0, 0);
+    this.centerPivot.rotation.set(0, 0, 0);
+
+    this.hideAttackVfx();
     this.isLocked = false;
     this.hpBarGroup.visible = false;
     this.targetLockRing.visible = false;
+  }
+
+  public isVisibleInSight(): boolean {
+    return this.inPlayerSight;
+  }
+
+  public setCastShadow(enabled: boolean): void {
+    if (this.castShadowEnabled === enabled) return;
+    this.castShadowEnabled = enabled;
+    for (let i = 0; i < this.glbMeshes.length; i++) {
+      this.glbMeshes[i].castShadow = enabled;
+    }
+  }
+
+  public setSightVisible(visible: boolean, animateReveal = true): void {
+    if (this.inPlayerSight === visible) return;
+    this.inPlayerSight = visible;
+    if (!visible) {
+      this.group.visible = false;
+      this.hpBarGroup.visible = false;
+      this.targetLockRing.visible = false;
+      this.hideAttackVfx();
+      return;
+    }
+    this.group.position.copy(this.position);
+    this.group.rotation.y = this.yaw;
+    if (this.state === 'dead') {
+      this.group.visible = false;
+      return;
+    }
+    this.spawnFade = animateReveal ? 0.32 : 1;
+    this.group.scale.setScalar(this.spawnFade);
+    this.group.visible = true;
+  }
+
+  public stepOutOfSight(
+    dt: number,
+    getSurfaceHeight: (x: number, z: number, currentFootY?: number) => number = (x, z) => groundHeightAt(x, z),
+    net?: NetworkMonsterState,
+  ): void {
+    this.animTime += dt;
+    if (this.attackCooldown > 0) {
+      this.attackCooldown = Math.max(0, this.attackCooldown - dt);
+    }
+
+    if (net) {
+      this.hp = net.hp;
+      this.maxHp = net.maxHp;
+      this.bossSlamMode = net.bossSlamMode;
+      this.state = net.state;
+      this.position.set(net.x, net.y, net.z);
+      this.yaw = net.yaw;
+      this.netLastX = net.x;
+      this.netLastZ = net.z;
+      this.netEstVx = 0;
+      this.netEstVz = 0;
+      this.netInitialized = true;
+      return;
+    }
+
+    if (this.state === 'dead') {
+      this.stateTimer += dt;
+      if (this.autoRespawn && this.stateTimer >= 12.0) {
+        this.forceRespawn(this.homePos.x, this.homePos.z, getSurfaceHeight(this.homePos.x, this.homePos.z));
+      }
+      return;
+    }
+
+    // Gentle lightweight patrol around home anchor while outside player sight
+    this.state = 'patrol';
+    this.patrolTimer -= dt;
+    if (this.patrolTimer <= 0) {
+      this.patrolTimer = 3.2 + Math.random() * 2.8;
+      this.patrolAngle += (Math.random() - 0.5) * 1.15;
+    }
+    const distFromHome = Math.hypot(this.position.x - this.homePos.x, this.position.z - this.homePos.z);
+    const desiredYaw =
+      distFromHome > (this.isBoss ? 9.5 : 4.5)
+        ? Math.atan2(this.homePos.x - this.position.x, this.homePos.z - this.position.z)
+        : this.patrolAngle;
+    this.yaw += shortestAngleDiff(this.yaw, desiredYaw) * Math.min(1, dt * 4.5);
+    const speed = this.isBoss ? 1.6 : 1.35;
+    this.position.x += Math.sin(this.yaw) * speed * dt;
+    this.position.z += Math.cos(this.yaw) * speed * dt;
+    this.position.y = getSurfaceHeight(this.position.x, this.position.z, this.position.y);
+  }
+
+  private hideAttackVfx(): void {
+    this.swipeMat.uniforms.uOpacity.value = 0;
+    this.swipeArcMesh.visible = false;
+    this.windupRingMesh.visible = false;
+    this.windupRingMat.opacity = 0;
+    this.attackBurstRingMesh.visible = false;
+    this.attackBurstRingMat.opacity = 0;
+    this.chargeOrbGroup.visible = false;
+  }
+
+  private resetHitEmissive(): void {
+    for (let i = 0; i < this.glbMaterials.length; i++) {
+      const mat = this.glbMaterials[i];
+      const base = this.glbBaseEmissives[i];
+      if (base) mat.emissive.copy(base);
+    }
+  }
+
+  private updateHitFlash(dt: number): void {
+    if (this.hitFlash <= 0) return;
+    this.hitFlash = Math.max(0, this.hitFlash - dt * 4.5);
+    for (let i = 0; i < this.glbMaterials.length; i++) {
+      const mat = this.glbMaterials[i];
+      const base = this.glbBaseEmissives[i] ?? _baseEmissiveScratch.setHex(0x000000);
+      mat.emissive.setRGB(
+        base.r + this.hitFlash * 0.85,
+        base.g + this.hitFlash * 0.25,
+        base.b + this.hitFlash * 0.08,
+      );
+    }
   }
 
   public takeDamage(amount: number, attackerPos: THREE.Vector3): boolean {
@@ -465,8 +743,7 @@ export class DemonMonster {
       this.isLocked = false;
       this.hpBarGroup.visible = false;
       this.targetLockRing.visible = false;
-      this.swipeMat.uniforms.uOpacity.value = 0;
-      this.swipeArcMesh.visible = false;
+      this.hideAttackVfx();
       return true;
     }
 
@@ -496,8 +773,7 @@ export class DemonMonster {
       this.isLocked = false;
       this.hpBarGroup.visible = false;
       this.targetLockRing.visible = false;
-      this.swipeMat.uniforms.uOpacity.value = 0;
-      this.swipeArcMesh.visible = false;
+      this.hideAttackVfx();
     }
   }
 
@@ -514,14 +790,7 @@ export class DemonMonster {
     this.maxHp = net.maxHp;
     this.bossSlamMode = net.bossSlamMode;
 
-    if (this.rig.bossCoreMat) {
-      this.rig.bossCoreMat.emissiveIntensity = 1.85 + Math.sin(this.animTime * 4.5) * 0.55;
-    }
-
-    if (this.hitFlash > 0) {
-      this.hitFlash = Math.max(0, this.hitFlash - dt * 4.5);
-      this.rig.skinMat.emissive.setRGB(this.hitFlash * 0.85, this.hitFlash * 0.25, 0.05 * this.hitFlash);
-    }
+    this.updateHitFlash(dt);
 
     if (net.state === 'dead') {
       if (this.state !== 'dead') {
@@ -530,8 +799,7 @@ export class DemonMonster {
         this.isLocked = false;
         this.hpBarGroup.visible = false;
         this.targetLockRing.visible = false;
-        this.swipeMat.uniforms.uOpacity.value = 0;
-        this.swipeArcMesh.visible = false;
+        this.hideAttackVfx();
       }
       this.updateDeadPose(dt, getSurfaceHeight);
       return;
@@ -552,17 +820,63 @@ export class DemonMonster {
       this.stateTimer += dt;
     }
 
-    const dx = net.x - this.position.x;
-    const dz = net.z - this.position.z;
-    if (dx * dx + dz * dz > 64) {
+    const prevX = this.position.x;
+    const prevZ = this.position.z;
+    const nowMs = performance.now();
+
+    if (!this.netInitialized) {
+      this.netInitialized = true;
+      this.netLastX = net.x;
+      this.netLastZ = net.z;
+      this.netLastPacketMs = nowMs;
       this.position.set(net.x, net.y, net.z);
       this.yaw = net.yaw;
     } else {
-      this.position.x = THREE.MathUtils.damp(this.position.x, net.x, 16, dt);
-      this.position.z = THREE.MathUtils.damp(this.position.z, net.z, 16, dt);
-      const targetGroundY = getSurfaceHeight(this.position.x, this.position.z, this.position.y);
-      this.position.y = THREE.MathUtils.damp(this.position.y, Math.max(net.y, targetGroundY), 18, dt);
-      this.yaw += shortestAngleDiff(this.yaw, net.yaw) * Math.min(1, dt * 12);
+      const pktDx = net.x - this.netLastX;
+      const pktDz = net.z - this.netLastZ;
+      if (Math.abs(pktDx) > 0.0005 || Math.abs(pktDz) > 0.0005) {
+        const pktDt = THREE.MathUtils.clamp((nowMs - this.netLastPacketMs) * 0.001, 0.025, 0.25);
+        const maxAllowedSpeed = this.stats.moveSpeed * 1.45;
+        let vx = pktDx / pktDt;
+        let vz = pktDz / pktDt;
+        const vMag = Math.hypot(vx, vz);
+        if (vMag > maxAllowedSpeed && vMag > 0.001) {
+          vx = (vx / vMag) * maxAllowedSpeed;
+          vz = (vz / vMag) * maxAllowedSpeed;
+        }
+        this.netEstVx = THREE.MathUtils.lerp(this.netEstVx, vx, 0.65);
+        this.netEstVz = THREE.MathUtils.lerp(this.netEstVz, vz, 0.65);
+        this.netLastX = net.x;
+        this.netLastZ = net.z;
+        this.netLastPacketMs = nowMs;
+        this.netPacketAge = 0;
+      } else {
+        this.netPacketAge = Math.min(0.18, this.netPacketAge + dt);
+        if (this.netPacketAge > 0.075) {
+          const decay = Math.max(0, 1 - dt * 10);
+          this.netEstVx *= decay;
+          this.netEstVz *= decay;
+        }
+      }
+
+      const dx = net.x - this.position.x;
+      const dz = net.z - this.position.z;
+      if (dx * dx + dz * dz > 64) {
+        this.position.set(net.x, net.y, net.z);
+        this.yaw = net.yaw;
+        this.netEstVx = 0;
+        this.netEstVz = 0;
+      } else {
+        const lookAhead = Math.min(0.052, this.netPacketAge);
+        const targetX = net.x + this.netEstVx * lookAhead;
+        const targetZ = net.z + this.netEstVz * lookAhead;
+        this.position.x = THREE.MathUtils.damp(this.position.x, targetX, 11.5, dt);
+        this.position.z = THREE.MathUtils.damp(this.position.z, targetZ, 11.5, dt);
+        const targetGroundY = getSurfaceHeight(this.position.x, this.position.z, this.position.y);
+        this.position.y = THREE.MathUtils.damp(this.position.y, Math.max(net.y, targetGroundY), 15, dt);
+        const yawRate = this.state === 'patrol' ? 5.8 : 10.5;
+        this.yaw += shortestAngleDiff(this.yaw, net.yaw) * Math.min(1, dt * yawRate);
+      }
     }
 
     this.group.position.copy(this.position);
@@ -570,19 +884,19 @@ export class DemonMonster {
 
     this.updateOverheadBars(playerPos, cameraPos, hpDisplayRange);
 
-    const approxSpeed =
-      this.state === 'chase'
-        ? this.stats.moveSpeed
-        : this.state === 'patrol'
-          ? this.isBoss
-            ? 1.9
-            : 1.65
-          : this.state === 'attack' && this.stateTimer < 0.24
-            ? 2.8
-            : 0;
+    const displacedSpeed = Math.hypot(this.position.x - prevX, this.position.z - prevZ) / Math.max(0.004, dt);
+    const velEstimateSpeed = Math.hypot(this.netEstVx, this.netEstVz);
+    const targetVisualSpeed =
+      this.state === 'windup' || this.state === 'hitstun'
+        ? 0
+        : this.state === 'attack'
+          ? displacedSpeed * 0.6
+          : Math.min(this.stats.moveSpeed * 1.1, Math.max(displacedSpeed, velEstimateSpeed * 0.85));
+    this.smoothedSpeed = THREE.MathUtils.damp(this.smoothedSpeed, targetVisualSpeed, 7.5, dt);
+
     const windupDur = this.isBoss ? (this.bossSlamMode ? 0.72 : 0.55) : 0.45;
     const attackDur = this.isBoss ? 0.62 : 0.5;
-    this.applyProceduralPose(dt, approxSpeed, windupDur, attackDur);
+    this.applyMotionAndAttackVfx(dt, this.smoothedSpeed, windupDur, attackDur);
   }
 
   private updateDeadPose(
@@ -592,59 +906,56 @@ export class DemonMonster {
     this.stateTimer += dt;
     const t = this.stateTimer;
 
-    this.attackLightIntensity = THREE.MathUtils.damp(this.attackLightIntensity, 0, 14, dt);
-    this.attackLight.intensity = this.attackLightIntensity;
-    (this.rig.leftClawGlow.material as THREE.SpriteMaterial).opacity = 0;
-    (this.rig.rightClawGlow.material as THREE.SpriteMaterial).opacity = 0;
-    this.swipeMat.uniforms.uOpacity.value = 0;
-    this.swipeArcMesh.visible = false;
+    this.hideAttackVfx();
 
-    const fall = smoothstep01(0.12, 1.15, t);
+    const fall = smoothstep01(0.08, 0.85, t);
     const groundAt = getSurfaceHeight(this.position.x, this.position.z, this.position.y);
     this.position.y = THREE.MathUtils.damp(this.position.y, groundAt, 16, dt);
     this.group.position.copy(this.position);
 
-    const cat = this.rig.category;
-    if (cat === 'spider') {
-      this.rig.pelvis.position.y = THREE.MathUtils.damp(this.rig.pelvis.position.y, 0.24, 9, dt);
-      this.rig.pelvis.rotation.z = THREE.MathUtils.damp(this.rig.pelvis.rotation.z, 0.28 * fall, 8, dt);
-      for (let i = 0; i < this.rig.spiderLegs.length; i++) {
-        const side = i < 4 ? -1 : 1;
-        this.rig.spiderLegs[i].rotation.z = THREE.MathUtils.damp(this.rig.spiderLegs[i].rotation.z, side * -0.58 * fall, 8, dt);
-        if (this.rig.spiderLegKnees[i]) {
-          this.rig.spiderLegKnees[i].rotation.z = THREE.MathUtils.damp(this.rig.spiderLegKnees[i].rotation.z, side * 1.15 * fall, 8, dt);
-        }
-      }
-    } else if (cat === 'worm') {
-      this.rig.pelvis.position.y = THREE.MathUtils.damp(this.rig.pelvis.position.y, 0.08, 7, dt);
-      for (let i = 0; i < this.rig.wormSegments.length; i++) {
-        this.rig.wormSegments[i].rotation.x = THREE.MathUtils.damp(this.rig.wormSegments[i].rotation.x, 0.28 * fall, 6, dt);
-        this.rig.wormSegments[i].rotation.z = THREE.MathUtils.damp(this.rig.wormSegments[i].rotation.z, (i % 2 === 0 ? 0.22 : -0.18) * fall, 6, dt);
-      }
+    const arch = this.stats.archetype;
+    // Tip cleanly onto ground without distorting or stretching the mesh
+    const isQuadruped = arch.startsWith('quadruped');
+    const isFlyer = arch === 'flyer' || arch === 'flyer_spirit';
+
+    const targetHoverY = isFlyer ? 0.14 : 0;
+    const dropOffset = isQuadruped
+      ? this.stats.targetHeight * 0.26 * fall
+      : arch === 'worm_boss'
+        ? this.stats.targetHeight * 0.2 * fall
+        : this.stats.targetHeight * 0.15 * fall;
+
+    this.hoverPivot.position.y = THREE.MathUtils.damp(this.hoverPivot.position.y, targetHoverY + dropOffset * 0.15, 9, dt);
+
+    if (arch === 'arachnid') {
+      this.centerPivot.rotation.x = THREE.MathUtils.damp(this.centerPivot.rotation.x, 0.35 * fall, 8, dt);
+      this.centerPivot.rotation.z = THREE.MathUtils.damp(this.centerPivot.rotation.z, 2.95 * fall, 8, dt);
+      this.groundPivot.position.y = THREE.MathUtils.damp(
+        this.groundPivot.position.y,
+        this.stats.targetHeight * 0.35 * fall,
+        8,
+        dt,
+      );
+    } else if (isQuadruped) {
+      this.centerPivot.rotation.z = THREE.MathUtils.damp(this.centerPivot.rotation.z, 1.42 * fall, 9, dt);
+      this.centerPivot.rotation.x = THREE.MathUtils.damp(this.centerPivot.rotation.x, 0.14 * fall, 9, dt);
+      this.groundPivot.position.y = THREE.MathUtils.damp(
+        this.groundPivot.position.y,
+        -this.stats.targetHeight * 0.22 * fall,
+        9,
+        dt,
+      );
     } else {
-      const dropY = cat === 'flyer' ? 0.28 : 0.22;
-      this.rig.pelvis.position.y = THREE.MathUtils.damp(this.rig.pelvis.position.y, dropY, 9, dt);
-      this.rig.pelvis.rotation.x = THREE.MathUtils.damp(this.rig.pelvis.rotation.x, (cat === 'quadruped' ? 0.15 : 1.35) * fall, 9, dt);
-      this.rig.pelvis.rotation.z = THREE.MathUtils.damp(this.rig.pelvis.rotation.z, (cat === 'quadruped' ? 1.32 : 0.24) * fall, 9, dt);
-      this.rig.waist.rotation.x = THREE.MathUtils.damp(this.rig.waist.rotation.x, 0.28 * fall, 9, dt);
-      this.rig.chest.rotation.x = THREE.MathUtils.damp(this.rig.chest.rotation.x, 0.22 * fall, 9, dt);
-      this.rig.head.rotation.x = THREE.MathUtils.damp(this.rig.head.rotation.x, 0.35 * fall, 9, dt);
-      this.rig.leftHip.rotation.x = THREE.MathUtils.damp(this.rig.leftHip.rotation.x, -0.55 * fall, 9, dt);
-      this.rig.rightHip.rotation.x = THREE.MathUtils.damp(this.rig.rightHip.rotation.x, -0.25 * fall, 9, dt);
-      this.rig.leftKnee.rotation.x = THREE.MathUtils.damp(this.rig.leftKnee.rotation.x, 1.05 * fall, 9, dt);
-      this.rig.rightKnee.rotation.x = THREE.MathUtils.damp(this.rig.rightKnee.rotation.x, 0.85 * fall, 9, dt);
-      this.rig.leftShoulder.rotation.z = THREE.MathUtils.damp(this.rig.leftShoulder.rotation.z, -0.65 * fall, 8, dt);
-      this.rig.rightShoulder.rotation.z = THREE.MathUtils.damp(this.rig.rightShoulder.rotation.z, 0.55 * fall, 8, dt);
-      this.rig.leftElbow.rotation.x = THREE.MathUtils.damp(this.rig.leftElbow.rotation.x, -0.6 * fall, 8, dt);
-      this.rig.rightElbow.rotation.x = THREE.MathUtils.damp(this.rig.rightElbow.rotation.x, -0.45 * fall, 8, dt);
-      this.rig.leftWing.rotation.y = THREE.MathUtils.damp(this.rig.leftWing.rotation.y, 0.6 * fall, 8, dt);
-      this.rig.rightWing.rotation.y = THREE.MathUtils.damp(this.rig.rightWing.rotation.y, -0.6 * fall, 8, dt);
+      this.groundPivot.rotation.x = THREE.MathUtils.damp(this.groundPivot.rotation.x, -1.42 * fall, 9, dt);
+      this.groundPivot.rotation.z = THREE.MathUtils.damp(this.groundPivot.rotation.z, 0.18 * fall, 9, dt);
+      this.centerPivot.rotation.x = THREE.MathUtils.damp(this.centerPivot.rotation.x, 0, 9, dt);
     }
 
     const fadeStart = this.isBoss ? 3.5 : 2.4;
-    const shrink = t > fadeStart ? Math.max(0, 1 - (t - fadeStart) * 1.3) : 1;
+    const shrink = t > fadeStart ? Math.max(0, 1 - (t - fadeStart) * 1.35) : 1;
+    // Strictly uniform scale fade -> zero mesh stretching
     this.group.scale.setScalar(shrink);
-    this.group.visible = shrink > 0.01;
+    this.group.visible = this.inPlayerSight && shrink > 0.01;
   }
 
   private updateOverheadBars(playerPos: THREE.Vector3, cameraPos: THREE.Vector3, hpDisplayRange: number): void {
@@ -683,14 +994,7 @@ export class DemonMonster {
       this.attackCooldown = Math.max(0, this.attackCooldown - dt);
     }
 
-    if (this.rig.bossCoreMat) {
-      this.rig.bossCoreMat.emissiveIntensity = 1.85 + Math.sin(this.animTime * 4.5) * 0.55;
-    }
-
-    if (this.hitFlash > 0) {
-      this.hitFlash = Math.max(0, this.hitFlash - dt * 4.5);
-      this.rig.skinMat.emissive.setRGB(this.hitFlash * 0.85, this.hitFlash * 0.25, 0.05 * this.hitFlash);
-    }
+    this.updateHitFlash(dt);
 
     if (this.knockbackVel.lengthSq() > 0.01) {
       this.position.x += this.knockbackVel.x * dt;
@@ -718,6 +1022,7 @@ export class DemonMonster {
     const playerProtected =
       !playerAlive || isPointInsidePortalSafeZone(playerPos.x, playerPos.z, portals, PORTAL_SAFE_ZONE_RADIUS);
 
+    const isRanged = this.stats.combatStyle === 'ranged';
     const windupDur = this.isBoss ? (this.bossSlamMode ? 0.72 : 0.55) : 0.45;
     const attackDur = this.isBoss ? 0.62 : 0.5;
 
@@ -748,20 +1053,38 @@ export class DemonMonster {
     } else if (this.state === 'attack') {
       this.stateTimer += dt;
       desiredYaw = Math.atan2(_toPlayer.x, _toPlayer.z);
-      if (this.stateTimer < 0.24 && distToPlayer > this.stats.bodyRadius + 0.85) {
+      if (!isRanged && this.stateTimer < 0.24 && distToPlayer > this.stats.bodyRadius + 0.85) {
         moveSpeed = this.isBoss ? 4.4 : 3.0;
       }
       if (this.stateTimer >= 0.2 && !this.attackHitFired) {
         this.attackHitFired = true;
         const reach = this.bossSlamMode ? this.stats.hitReach + 1.3 : this.stats.hitReach;
         if (!playerProtected && distToPlayer < reach) {
-          onMonsterAttackHit({
-            origin: this.position.clone(),
-            atk: this.atk,
-            level: this.level,
-            attackMult: this.bossSlamMode ? 1.45 : 1.0,
-            isBossSlam: this.bossSlamMode,
-          });
+          if (isRanged) {
+            this.muzzleAnchor.getWorldPosition(_muzzleWorld);
+            _targetWorld.set(playerPos.x, playerPos.y + 1.2, playerPos.z);
+            onMonsterAttackHit({
+              origin: _muzzleWorld.clone(),
+              targetPos: _targetWorld.clone(),
+              atk: this.atk,
+              level: this.level,
+              attackMult: this.bossSlamMode ? 1.4 : 1.0,
+              isBossSlam: this.bossSlamMode,
+              isRanged: true,
+              vfxColorHex: this.stats.attackLightHex,
+              projectileSpeed: this.stats.projectileSpeed ?? 18,
+            });
+          } else {
+            onMonsterAttackHit({
+              origin: this.position.clone(),
+              atk: this.atk,
+              level: this.level,
+              attackMult: this.bossSlamMode ? 1.45 : 1.0,
+              isBossSlam: this.bossSlamMode,
+              isRanged: false,
+              vfxColorHex: this.stats.attackLightHex,
+            });
+          }
         }
       }
       if (this.stateTimer >= attackDur) {
@@ -772,19 +1095,31 @@ export class DemonMonster {
     } else if (!playerProtected && distToPlayer < this.stats.aggroRange && distFromHome < this.stats.leashRange) {
       this.state = 'chase';
       desiredYaw = Math.atan2(_toPlayer.x, _toPlayer.z);
+      const stopChaseDist = isRanged
+        ? this.stats.attackRange * 0.85
+        : this.isBoss
+          ? 3.1
+          : 1.75;
+      if (this.holdingRange && distToPlayer > stopChaseDist + 0.45) {
+        this.holdingRange = false;
+      } else if (!this.holdingRange && distToPlayer <= stopChaseDist) {
+        this.holdingRange = true;
+      }
       if (distToPlayer <= this.stats.attackRange && this.attackCooldown <= 0) {
         this.state = 'windup';
         this.stateTimer = 0;
+        this.holdingRange = true;
         this.bossSlamMode = this.isBoss && this.attackCount % 3 === 2;
-      } else if (distToPlayer > (this.isBoss ? 3.2 : 1.75)) {
+      } else if (!this.holdingRange) {
         moveSpeed = this.stats.moveSpeed;
       }
     } else {
       this.state = 'patrol';
+      this.holdingRange = false;
       this.patrolTimer -= dt;
       if (this.patrolTimer <= 0) {
-        this.patrolTimer = 2.4 + Math.random() * 2.5;
-        this.patrolAngle += (Math.random() - 0.5) * 2.2;
+        this.patrolTimer = 3.0 + Math.random() * 2.8;
+        this.patrolAngle += (Math.random() - 0.5) * 1.15;
       }
       if (distFromHome > (this.isBoss ? 9.5 : 4.5)) {
         _toHome.copy(this.homePos).sub(this.position);
@@ -792,10 +1127,11 @@ export class DemonMonster {
       } else {
         desiredYaw = this.patrolAngle;
       }
-      moveSpeed = this.isBoss ? 1.9 : 1.65;
+      moveSpeed = this.isBoss ? 1.8 : 1.55;
     }
 
-    this.yaw += shortestAngleDiff(this.yaw, desiredYaw) * Math.min(1, dt * 8);
+    const yawRate = this.state === 'patrol' ? 4.8 : 8.5;
+    this.yaw += shortestAngleDiff(this.yaw, desiredYaw) * Math.min(1, dt * yawRate);
     if (moveSpeed > 0.05) {
       this.position.x += Math.sin(this.yaw) * moveSpeed * dt;
       this.position.z += Math.cos(this.yaw) * moveSpeed * dt;
@@ -817,11 +1153,11 @@ export class DemonMonster {
     const pdx = this.position.x - playerPos.x;
     const pdz = this.position.z - playerPos.z;
     const pDist = Math.hypot(pdx, pdz);
-    const minPlayerDist = mRadius + 0.72;
+    const minPlayerDist = mRadius + 0.52;
     if (pDist < minPlayerDist && pDist > 0.001) {
       const push = minPlayerDist - pDist;
-      this.position.x += (pdx / pDist) * push * 0.6;
-      this.position.z += (pdz / pDist) * push * 0.6;
+      this.position.x += (pdx / pDist) * push * 0.3;
+      this.position.z += (pdz / pDist) * push * 0.3;
     }
 
     // Keep monsters safely outside every warp portal perimeter
@@ -852,483 +1188,270 @@ export class DemonMonster {
     }
 
     const targetGroundY = getSurfaceHeight(this.position.x, this.position.z, this.position.y);
-    this.position.y = THREE.MathUtils.damp(this.position.y, targetGroundY, targetGroundY > this.position.y ? 22 : 16, dt);
+    this.position.y = THREE.MathUtils.damp(this.position.y, targetGroundY, targetGroundY > this.position.y ? 20 : 15, dt);
     this.group.position.copy(this.position);
     this.group.rotation.y = this.yaw;
 
-    this.applyProceduralPose(dt, moveSpeed, windupDur, attackDur);
+    this.smoothedSpeed = THREE.MathUtils.damp(this.smoothedSpeed, moveSpeed, 8, dt);
+    this.applyMotionAndAttackVfx(dt, this.smoothedSpeed, windupDur, attackDur);
   }
 
-  private applyProceduralPose(dt: number, moveSpeed: number, windupDur: number, attackDur: number): void {
-    // Realistic Smooth Multi-Joint Procedural Animation
-    const isMoving = moveSpeed > 0.1;
-    const isChasing = this.state === 'chase';
+  private applyMotionAndAttackVfx(
+    dt: number,
+    moveSpeed: number,
+    windupDur: number,
+    attackDur: number,
+  ): void {
     const isWindup = this.state === 'windup';
     const isAttack = this.state === 'attack';
     const isHitstun = this.state === 'hitstun';
-
-    if (isMoving) {
-      this.gaitPhase += dt * (isChasing ? (this.isBoss ? 7.2 : 10.2) : 4.8);
-    }
-
-    const s = Math.sin(this.gaitPhase);
-    const c = Math.cos(this.gaitPhase);
-    const idleBreath = Math.sin(this.animTime * 2.4);
-    const cat = this.rig.category;
+    const isRanged = this.stats.combatStyle === 'ranged';
     const arch = this.stats.archetype;
 
+    const targetWalkAmp =
+      isWindup || isAttack || isHitstun
+        ? 0
+        : THREE.MathUtils.clamp(moveSpeed / Math.max(2.0, this.stats.moveSpeed), 0, 1);
+    this.walkAmp = THREE.MathUtils.damp(this.walkAmp, targetWalkAmp, 7.5, dt);
+
+    if (this.walkAmp > 0.02) {
+      // Stride cadence scales proportionally with ground speed for grounded footwork
+      const strideRate = (this.isBoss ? 2.1 : 2.8) + moveSpeed * (this.isBoss ? 1.15 : 1.48);
+      this.gaitPhase += dt * strideRate;
+    }
+
+    // Gentle body motion (leg & arm articulation runs smoothly in vertex shader)
+    const smoothLift = 0.5 - 0.5 * Math.cos(this.gaitPhase * 2);
+    const breath = Math.sin(this.animTime * 2.1);
+
+    let targetHoverY = this.stats.hoverHeight;
+    let groundPosX = 0;
+    let groundPosY = 0;
+    let groundPosZ = 0;
+    let groundRotX = 0;
+    let groundRotY = 0;
+    let groundRotZ = 0;
+    let centerRotX = 0;
+    let centerRotY = 0;
+    let centerRotZ = 0;
+
+    if (!isWindup && !isAttack && !isHitstun) {
+      if (arch === 'flyer') {
+        targetHoverY += Math.sin(this.animTime * (5.2 + this.walkAmp * 2.8)) * 0.13;
+        centerRotX = 0.06 + this.walkAmp * 0.14;
+        centerRotZ = Math.sin(this.animTime * 1.9) * 0.05;
+      } else if (arch === 'flyer_spirit') {
+        targetHoverY += Math.sin(this.animTime * 2.6) * 0.14;
+        centerRotX = 0.04 + this.walkAmp * 0.11;
+        centerRotZ = Math.cos(this.animTime * 1.4) * 0.04;
+      } else if (arch === 'serpent' || arch === 'worm_boss') {
+        targetHoverY += smoothLift * 0.02 * this.walkAmp;
+        centerRotX = 0.025 * this.walkAmp + breath * 0.018;
+      } else if (arch === 'arachnid') {
+        targetHoverY += smoothLift * 0.015 * this.walkAmp;
+        centerRotX = 0.025 * this.walkAmp;
+      } else {
+        // Minimal root bob so articulated knee/hip strides feel grounded and steady
+        const bounceScale = arch === 'quadruped_agile' || arch === 'quadruped_boss' ? 0.036 : 0.022;
+        targetHoverY += smoothLift * bounceScale * this.walkAmp + breath * 0.01 * (1 - this.walkAmp);
+        centerRotX = 0.035 * this.walkAmp + breath * 0.012 * (1 - this.walkAmp);
+      }
+    }
+
+    // Combat Windup / Attack / Hitstun Poses + VFX
     let swipeOpacity = 0;
     let swipeProgress = 0;
-    let targetAttackLight = 0;
-    let leftGlowAlpha = 0;
-    let rightGlowAlpha = 0;
+    let windupOpacity = 0;
+    let windupScale = 1;
+    let burstOpacity = 0;
+    let burstScale = 1;
+    let chargeOrbVisible = false;
+    let chargeOrbScale = 0.01;
+    let targetWindupShader = 0;
+    let targetStrikeShader = 0;
+    let targetHitRecoilShader = 0;
 
-    let targetPelvisY = this.basePelvisY;
-    let pelvisPitch = 0;
-    let pelvisYaw = 0;
-    let pelvisRoll = 0;
-    let waistPitch = isChasing ? 0.10 : 0.03;
-    let waistYaw = 0;
-    let chestPitch = isChasing ? 0.16 : 0.04 + idleBreath * 0.025;
-    let chestYaw = 0;
-    let neckPitch = isChasing ? -0.10 : 0.0;
-    let headPitch = 0;
-    let headYaw = isMoving ? s * 0.06 : Math.sin(this.animTime * 1.1) * 0.08;
+    if (isWindup) {
+      const k = THREE.MathUtils.clamp(this.stateTimer / windupDur, 0, 1);
+      const easeWindup = smoothstep01(0, 0.9, k);
+      targetWindupShader = easeWindup;
 
-    let lShoulderX = 0;
-    let lShoulderZ = 0;
-    let lElbowX = 0;
-    let rShoulderX = 0;
-    let rShoulderZ = 0;
-    let rElbowX = 0;
-    let lHipX = 0;
-    let lKneeX = 0;
-    let rHipX = 0;
-    let rKneeX = 0;
+      const isRight = this.attackSwingHand === 'right';
+      const slam = this.bossSlamMode;
 
-    if (cat === 'quadruped') {
-      // Diagonal walk trot at patrol speed, bounding gallop when chasing
-      const stride = isMoving ? (isChasing ? 0.72 : 0.42) : 0;
-      const gallopPhase = this.gaitPhase - 0.55;
-      const fLeft = isChasing ? Math.sin(this.gaitPhase) : s;
-      const fRight = isChasing ? Math.sin(this.gaitPhase + 0.65) : -s;
-      const rLeft = isChasing ? Math.sin(gallopPhase + Math.PI) : -s;
-      const rRight = isChasing ? Math.sin(gallopPhase + Math.PI + 0.65) : s;
+      windupOpacity = (0.28 + 0.52 * k) * (0.85 + 0.15 * Math.sin(this.animTime * 14));
+      windupScale = 1.08 - 0.16 * easeWindup;
 
-      lShoulderX = fLeft * stride;
-      rShoulderX = fRight * stride;
-      lHipX = rLeft * stride;
-      rHipX = rRight * stride;
-
-      // Knee/elbow joint articulation: bend rear/forearm smoothly during forward swing
-      lElbowX = isMoving ? Math.max(0, Math.cos(this.gaitPhase)) * (isChasing ? 0.92 : 0.52) + 0.08 : 0.10;
-      rElbowX = isMoving ? Math.max(0, isChasing ? Math.cos(this.gaitPhase + 0.65) : -c) * (isChasing ? 0.92 : 0.52) + 0.08 : 0.10;
-      lKneeX = isMoving ? -Math.max(0, isChasing ? -Math.cos(gallopPhase) : c) * (isChasing ? 0.85 : 0.48) - 0.08 : -0.10;
-      rKneeX = isMoving ? -Math.max(0, isChasing ? -Math.cos(gallopPhase + 0.65) : -c) * (isChasing ? 0.85 : 0.48) - 0.08 : -0.10;
-
-      targetPelvisY += isMoving ? Math.abs(c) * (isChasing ? 0.09 : 0.04) : idleBreath * 0.015;
-      pelvisPitch = isChasing ? Math.sin(this.gaitPhase) * 0.14 : 0;
-      waistPitch = isChasing ? -Math.sin(this.gaitPhase) * 0.16 : 0.02;
-      waistYaw = isMoving ? -s * 0.12 : 0;
-      chestYaw = isMoving ? s * 0.10 : 0;
-
-      // Travelling tail wave across 3 segments
-      const tailRate = isChasing ? 6.5 : 3.2;
-      const tailAmp = arch === 'leopard' ? 0.38 : 0.18;
-      this.rig.tail1.rotation.y = THREE.MathUtils.damp(this.rig.tail1.rotation.y, Math.sin(this.animTime * tailRate) * tailAmp, 10, dt);
-      this.rig.tail2.rotation.y = THREE.MathUtils.damp(this.rig.tail2.rotation.y, Math.sin(this.animTime * tailRate - 0.7) * tailAmp * 1.15, 10, dt);
-      this.rig.tail3.rotation.y = THREE.MathUtils.damp(this.rig.tail3.rotation.y, Math.sin(this.animTime * tailRate - 1.4) * tailAmp * 1.25, 10, dt);
-      this.rig.tail1.rotation.x = THREE.MathUtils.damp(this.rig.tail1.rotation.x, isChasing ? 0.18 : -0.05 + idleBreath * 0.06, 8, dt);
-
-      if (isWindup) {
-        const k = THREE.MathUtils.clamp(this.stateTimer / windupDur, 0, 1);
-        targetPelvisY -= 0.16 * k;
-        pelvisPitch = -0.22 * k;
-        waistPitch = 0.24 * k;
-        chestPitch = -0.26 * k;
-        neckPitch = 0.22 * k;
-        lHipX = -0.52 * k;
-        rHipX = -0.52 * k;
-        lKneeX = -0.78 * k;
-        rKneeX = -0.78 * k;
-        rShoulderX = -0.88 * k;
-        rElbowX = 0.95 * k;
-        lShoulderX = 0.35 * k;
-        targetAttackLight = 2.2 * k;
-        rightGlowAlpha = 0.7 * k;
-        leftGlowAlpha = 0.45 * k;
-      } else if (isAttack) {
-        const p = THREE.MathUtils.clamp(this.stateTimer / attackDur, 0, 1);
-        const strike = Math.sin(Math.min(p * 1.4, 1) * Math.PI);
-        const isRight = this.attackSwingHand === 'right';
-        targetPelvisY += 0.12 * strike;
-        pelvisPitch = 0.28 * strike;
-        waistPitch = 0.16 * strike;
-        chestPitch = 0.32 * strike;
-        chestYaw = (isRight ? 0.42 : -0.42) * strike;
-        if (isRight) {
-          rShoulderX = -1.25 + 2.0 * p;
-          rElbowX = 0.25 * (1 - p);
-        } else {
-          lShoulderX = -1.25 + 2.0 * p;
-          lElbowX = 0.25 * (1 - p);
+      if (isRanged) {
+        centerRotX = (arch === 'worm_boss' ? -0.14 : -0.12) * easeWindup;
+        groundPosZ = -0.18 * easeWindup;
+        if (arch === 'flyer_spirit') {
+          targetHoverY += 0.2 * easeWindup;
         }
-        if (p < 0.78) {
-          const localT = p / 0.78;
-          const arc = Math.sin(localT * Math.PI);
-          swipeOpacity = arc * 0.92;
-          swipeProgress = localT;
-          targetAttackLight = arc * 4.8;
-          leftGlowAlpha = arc * 0.7;
-          rightGlowAlpha = arc * 0.7;
-          this.swipeArcMesh.scale.set(isRight ? 1 : -1, 1, 1);
-          this.swipeArcMesh.position.set(0, this.stats.hpBarHeight * 0.48, 0.48 * this.stats.scale);
-          this.swipeArcMesh.rotation.set(Math.PI * 0.48, isRight ? -0.36 : 0.36, isRight ? -0.14 : 0.14);
-        }
+        chargeOrbVisible = true;
+        chargeOrbScale = 0.25 + 0.85 * smoothstep01(0.05, 0.92, k);
+      } else if (arch === 'quadruped_heavy' || (arch === 'biped_colossus' && slam) || slam) {
+        groundRotX = -0.12 * easeWindup;
+        targetHoverY += (this.isBoss ? 0.22 : 0.14) * easeWindup;
+        groundPosZ = -0.22 * easeWindup;
+      } else if (arch === 'flyer') {
+        targetHoverY += 0.36 * easeWindup;
+        groundPosZ = -0.24 * easeWindup;
+      } else if (arch === 'arachnid' || arch === 'serpent') {
+        groundPosZ = -0.22 * easeWindup;
+      } else {
+        groundPosY = -this.stats.targetHeight * 0.04 * easeWindup;
+        groundPosZ = -0.2 * easeWindup;
+        centerRotY = (isRight ? -0.14 : 0.14) * easeWindup;
       }
-    } else if (cat === 'spider') {
-      targetPelvisY += isMoving ? Math.abs(s) * 0.055 : idleBreath * 0.022;
-      pelvisRoll = isMoving ? s * 0.06 : 0;
-      chestPitch = isMoving ? 0.08 : idleBreath * 0.03;
+    } else if (isAttack) {
+      const p = THREE.MathUtils.clamp(this.stateTimer / attackDur, 0, 1);
+      // Fast snap forward into strike peak around p = 0.34, then graceful recovery ease-out
+      const strike =
+        p < 0.34
+          ? smoothstep01(0, 0.34, p)
+          : Math.pow(Math.max(0, 1 - (p - 0.34) / 0.66), 1.35);
+      targetStrikeShader = strike;
 
-      const kWind = isWindup ? THREE.MathUtils.clamp(this.stateTimer / windupDur, 0, 1) : 0;
-      const pAtk = isAttack ? THREE.MathUtils.clamp(this.stateTimer / attackDur, 0, 1) : 0;
-      const strikeAtk = isAttack ? Math.sin(Math.min(pAtk * 1.4, 1) * Math.PI) : 0;
+      const isRight = this.attackSwingHand === 'right';
+      const slam = this.bossSlamMode;
 
-      if (isWindup) {
-        targetPelvisY -= 0.06 * kWind;
-        chestPitch = -0.34 * kWind;
-        pelvisPitch = -0.22 * kWind;
-        targetAttackLight = 2.4 * kWind;
-        leftGlowAlpha = 0.65 * kWind;
-        rightGlowAlpha = 0.65 * kWind;
-      } else if (isAttack) {
-        targetPelvisY += 0.07 * strikeAtk;
-        chestPitch = 0.36 * strikeAtk;
-        pelvisPitch = 0.18 * strikeAtk;
-        if (pAtk < 0.78) {
-          const localT = pAtk / 0.78;
-          const arc = Math.sin(localT * Math.PI);
-          swipeOpacity = arc * 0.92;
-          swipeProgress = localT;
-          targetAttackLight = arc * 4.8;
-          leftGlowAlpha = arc * 0.7;
-          rightGlowAlpha = arc * 0.7;
-          const isRight = this.attackSwingHand === 'right';
-          this.swipeArcMesh.scale.set(isRight ? 1 : -1, 1, 1);
-          this.swipeArcMesh.position.set(0, this.stats.hpBarHeight * 0.48, 0.48 * this.stats.scale);
-          this.swipeArcMesh.rotation.set(Math.PI * 0.48, isRight ? -0.36 : 0.36, isRight ? -0.14 : 0.14);
+      if (isRanged) {
+        const releasePulse = Math.sin(Math.min(p * 2.1, 1) * Math.PI);
+        groundPosZ = 0.28 * releasePulse;
+
+        if (p < 0.36) {
+          chargeOrbVisible = true;
+          chargeOrbScale = 1.25 * (1 - p / 0.36);
         }
-      }
+        if (p > 0.18 && p < 0.72) {
+          const bt = (p - 0.18) / 0.54;
+          burstOpacity = (1 - bt) * 0.85;
+          burstScale = 0.7 + bt * (this.isBoss ? 4.2 : 2.1);
+        }
+      } else {
+        const lungeDist = this.isBoss ? (slam ? 0.72 : 0.58) : 0.48;
+        groundPosZ = lungeDist * strike;
+        centerRotX = (slam ? 0.16 : 0.12) * strike;
+        centerRotY = (slam ? 0 : isRight ? 0.16 : -0.16) * strike;
 
-      for (let i = 0; i < this.rig.spiderLegs.length; i++) {
-        const leg = this.rig.spiderLegs[i];
-        const knee = this.rig.spiderLegKnees[i];
-        const side = i < 4 ? -1 : 1;
-        const idx = i % 4;
-        const baseYaw = side * (0.68 - idx * 0.42);
-        // Alternating tetrapod wave
-        const tetrapodOffset = ((idx + (side > 0 ? 1 : 0)) % 2) * Math.PI;
-        const cycle = this.gaitPhase * 1.45 + tetrapodOffset + idx * 0.32;
-        const lift = isMoving ? Math.max(0, Math.sin(cycle)) : 0;
-        const sweep = isMoving ? Math.cos(cycle) * (isChasing ? 0.28 : 0.18) : Math.sin(this.animTime * 2.2 + i) * 0.03;
-
-        let targetZ = side * -(lift * (isChasing ? 0.34 : 0.22) + (isMoving ? 0 : Math.sin(this.animTime * 2 + i) * 0.04));
-        let targetY = baseYaw + sweep * side;
-        let kneeZ = side * (lift * 0.42 - (isMoving ? 0.08 : 0));
-
-        // Front leg pair rears up high during windup and slashes down on attack
-        if (idx === 0) {
-          if (isWindup) {
-            targetZ = side * -0.88 * kWind;
-            targetY = baseYaw - side * 0.28 * kWind;
-            kneeZ = side * 0.65 * kWind;
-          } else if (isAttack) {
-            targetZ = side * (-0.75 + 1.25 * pAtk);
-            targetY = baseYaw + side * 0.32 * strikeAtk;
-            kneeZ = side * (0.45 - 0.85 * pAtk);
+        if (arch === 'flyer') {
+          targetHoverY -= 0.24 * strike;
+        } else if (slam || arch === 'quadruped_heavy' || arch === 'biped_colossus') {
+          groundRotX = 0.12 * strike;
+          if (p > 0.22 && p < 0.8) {
+            const bt = (p - 0.22) / 0.58;
+            burstOpacity = (1 - bt) * (slam ? 0.92 : 0.65);
+            burstScale = 0.75 + bt * (this.isBoss ? 5.2 : 2.6);
           }
         }
 
-        leg.rotation.z = THREE.MathUtils.damp(leg.rotation.z, targetZ, 15, dt);
-        leg.rotation.y = THREE.MathUtils.damp(leg.rotation.y, targetY, 15, dt);
-        if (knee) {
-          knee.rotation.z = THREE.MathUtils.damp(knee.rotation.z, kneeZ, 15, dt);
-        }
-      }
-    } else if (cat === 'worm') {
-      const rate = isChasing ? 5.2 : 3.1;
-      const kWind = isWindup ? THREE.MathUtils.clamp(this.stateTimer / windupDur, 0, 1) : 0;
-      const pAtk = isAttack ? THREE.MathUtils.clamp(this.stateTimer / attackDur, 0, 1) : 0;
-      const strikeAtk = isAttack ? Math.sin(Math.min(pAtk * 1.4, 1) * Math.PI) : 0;
-
-      for (let i = 0; i < this.rig.wormSegments.length; i++) {
-        const seg = this.rig.wormSegments[i];
-        const waveZ = Math.sin(this.animTime * rate - i * 0.62) * (isChasing ? 0.16 : 0.11);
-        let waveX = 0.06 + Math.cos(this.animTime * (rate * 0.85) - i * 0.5) * 0.08;
-        if (isWindup) {
-          waveX -= 0.13 * kWind;
-        } else if (isAttack) {
-          waveX += 0.16 * strikeAtk;
-        }
-        seg.rotation.z = THREE.MathUtils.damp(seg.rotation.z, waveZ, 10, dt);
-        seg.rotation.x = THREE.MathUtils.damp(seg.rotation.x, waveX, 12, dt);
-      }
-
-      // Snap mandibles smoothly via leftShoulder / rightShoulder
-      const mandibleOpen = isWindup ? 0.58 * kWind : isAttack ? -0.35 * strikeAtk : Math.sin(this.animTime * 4) * 0.12 + 0.12;
-      this.rig.leftShoulder.rotation.y = THREE.MathUtils.damp(this.rig.leftShoulder.rotation.y, -mandibleOpen, 16, dt);
-      this.rig.rightShoulder.rotation.y = THREE.MathUtils.damp(this.rig.rightShoulder.rotation.y, mandibleOpen, 16, dt);
-
-      if (isWindup) {
-        chestPitch = -0.32 * kWind;
-        targetAttackLight = 2.4 * kWind;
-        leftGlowAlpha = 0.65 * kWind;
-        rightGlowAlpha = 0.65 * kWind;
-      } else if (isAttack) {
-        chestPitch = 0.45 * strikeAtk;
-        if (pAtk < 0.78) {
-          const localT = pAtk / 0.78;
-          const arc = Math.sin(localT * Math.PI);
-          swipeOpacity = arc * 0.92;
-          swipeProgress = localT;
-          targetAttackLight = arc * 4.8;
-          leftGlowAlpha = arc * 0.7;
-          rightGlowAlpha = arc * 0.7;
-          const isRight = this.attackSwingHand === 'right';
-          this.swipeArcMesh.scale.set(isRight ? 1 : -1, 1, 1);
-          this.swipeArcMesh.position.set(0, this.stats.hpBarHeight * 0.48, 0.48 * this.stats.scale);
-          this.swipeArcMesh.rotation.set(Math.PI * 0.48, isRight ? -0.36 : 0.36, isRight ? -0.14 : 0.14);
-        }
-      }
-    } else if (cat === 'flyer') {
-      const hover = Math.sin(this.animTime * 3.8) * 0.14;
-      targetPelvisY += hover;
-      pelvisRoll = Math.sin(this.animTime * 2.1) * 0.06;
-
-      if (arch === 'bat') {
-        const wingRate = isChasing || isWindup ? 11.5 : 6.6;
-        const primary = Math.sin(this.animTime * wingRate);
-        const outerLag = Math.sin(this.animTime * wingRate - 0.85);
-        const wingSweep = isWindup ? -0.45 : isAttack ? 0.52 : 0.25;
-
-        this.rig.leftWing.rotation.y = THREE.MathUtils.damp(this.rig.leftWing.rotation.y, wingSweep + primary * 0.58, 16, dt);
-        this.rig.leftWing.rotation.z = THREE.MathUtils.damp(this.rig.leftWing.rotation.z, -primary * 0.32, 16, dt);
-        this.rig.leftWingTip.rotation.y = THREE.MathUtils.damp(this.rig.leftWingTip.rotation.y, outerLag * 0.52, 14, dt);
-
-        this.rig.rightWing.rotation.y = THREE.MathUtils.damp(this.rig.rightWing.rotation.y, -wingSweep - primary * 0.58, 16, dt);
-        this.rig.rightWing.rotation.z = THREE.MathUtils.damp(this.rig.rightWing.rotation.z, primary * 0.32, 16, dt);
-        this.rig.rightWingTip.rotation.y = THREE.MathUtils.damp(this.rig.rightWingTip.rotation.y, -outerLag * 0.52, 14, dt);
-
-        // Trailing talons
-        lHipX = 0.22 + Math.sin(this.animTime * 3.8 - 0.6) * 0.14;
-        rHipX = 0.22 + Math.sin(this.animTime * 3.8 - 0.6) * 0.14;
-        lKneeX = 0.45;
-        rKneeX = 0.45;
-      } else {
-        // 'spirit' hovering wraith with flowing shroud tails, spectral shoulder wisps & articulated arms
-        const glideTilt = isMoving ? 0.24 : 0.06;
-        pelvisPitch = glideTilt;
-        waistPitch = glideTilt * 0.5;
-        this.rig.tail1.rotation.x = THREE.MathUtils.damp(this.rig.tail1.rotation.x, 0.25 + glideTilt + Math.sin(this.animTime * 4.0) * 0.12, 10, dt);
-        this.rig.tail2.rotation.x = THREE.MathUtils.damp(this.rig.tail2.rotation.x, Math.sin(this.animTime * 4.0 - 0.8) * 0.22, 10, dt);
-        this.rig.tail3.rotation.x = THREE.MathUtils.damp(this.rig.tail3.rotation.x, Math.sin(this.animTime * 4.0 - 1.6) * 0.28, 10, dt);
-        this.rig.tail2.rotation.z = THREE.MathUtils.damp(this.rig.tail2.rotation.z, Math.cos(this.animTime * 3.1) * 0.15, 10, dt);
-        this.rig.tail3.rotation.z = THREE.MathUtils.damp(this.rig.tail3.rotation.z, Math.cos(this.animTime * 3.1 - 0.9) * 0.22, 10, dt);
-
-        const drape = Math.sin(this.animTime * 3.6) * 0.18;
-        this.rig.leftWing.rotation.z = THREE.MathUtils.damp(this.rig.leftWing.rotation.z, -0.14 + drape, 10, dt);
-        this.rig.rightWing.rotation.z = THREE.MathUtils.damp(this.rig.rightWing.rotation.z, 0.14 - drape, 10, dt);
-
-        lShoulderX = -0.35 + Math.sin(this.animTime * 2.5) * 0.14;
-        rShoulderX = -0.35 - Math.sin(this.animTime * 2.5) * 0.14;
-        lElbowX = -0.65;
-        rElbowX = -0.65;
-      }
-
-      if (isWindup) {
-        const k = THREE.MathUtils.clamp(this.stateTimer / windupDur, 0, 1);
-        chestPitch = -0.32 * k;
-        targetPelvisY += 0.16 * k;
-        rShoulderX = -1.65 * k;
-        lShoulderX = -1.45 * k;
-        rElbowX = -0.65 * k;
-        lElbowX = -0.65 * k;
-        targetAttackLight = 2.4 * k;
-        leftGlowAlpha = 0.65 * k;
-        rightGlowAlpha = 0.65 * k;
-      } else if (isAttack) {
-        const p = THREE.MathUtils.clamp(this.stateTimer / attackDur, 0, 1);
-        const strike = Math.sin(Math.min(p * 1.4, 1) * Math.PI);
-        const isRight = this.attackSwingHand === 'right';
-        chestPitch = 0.45 * strike;
-        chestYaw = (isRight ? 0.55 : -0.55) * strike;
-        rShoulderX = -1.4 + 1.9 * p;
-        lShoulderX = -1.1 + 1.5 * p;
-        rElbowX = -0.15;
-        lElbowX = -0.15;
         if (p < 0.78) {
           const localT = p / 0.78;
           const arc = Math.sin(localT * Math.PI);
-          swipeOpacity = arc * 0.92;
+          swipeOpacity = arc * 0.94;
           swipeProgress = localT;
-          targetAttackLight = arc * 4.8;
-          leftGlowAlpha = arc * 0.7;
-          rightGlowAlpha = arc * 0.7;
-          this.swipeArcMesh.scale.set(isRight ? 1 : -1, 1, 1);
-          this.swipeArcMesh.position.set(0, this.stats.hpBarHeight * 0.48, 0.48 * this.stats.scale);
-          this.swipeArcMesh.rotation.set(Math.PI * 0.48, isRight ? -0.36 : 0.36, isRight ? -0.14 : 0.14);
+
+          this.swipeArcMesh.scale.setScalar(1);
+          if (slam || arch === 'quadruped_heavy' || arch === 'biped_colossus') {
+            this.swipeArcMesh.rotation.set(
+              Math.PI * 0.48,
+              isRight ? -0.42 : 0.42,
+              isRight ? -0.68 : 0.68,
+            );
+          } else if (arch === 'arachnid' || arch === 'serpent') {
+            this.swipeArcMesh.rotation.set(
+              Math.PI * 0.48,
+              isRight ? -0.25 : 0.25,
+              isRight ? -0.35 : 0.35,
+            );
+          } else {
+            this.swipeArcMesh.rotation.set(
+              Math.PI * 0.48,
+              isRight ? -0.36 : 0.36,
+              isRight ? -0.14 : 0.14,
+            );
+            if (!isRight) {
+              this.swipeArcMesh.rotation.z += Math.PI;
+            }
+          }
         }
       }
-    } else {
-      // Articulated Biped (treant, bone_fiend, skeleton, shaman, giant)
-      const legAmp = isMoving ? (isChasing ? 0.66 : 0.38) : 0;
-      const kneeAmp = isMoving ? (isChasing ? 1.02 : 0.56) : 0.08;
-      const armAmp = isMoving ? (isChasing ? 0.56 : 0.32) : 0.04;
-
-      lHipX = -s * legAmp;
-      rHipX = s * legAmp;
-      lKneeX = Math.max(0, c) * kneeAmp + 0.08;
-      rKneeX = Math.max(0, -c) * kneeAmp + 0.08;
-
-      const bob = isMoving ? Math.abs(s) * (isChasing ? 0.068 : 0.026) : idleBreath * 0.012;
-      targetPelvisY += bob;
-      pelvisRoll = isMoving ? s * (isChasing ? 0.055 : 0.025) : 0;
-      pelvisYaw = isMoving ? s * (isChasing ? 0.14 : 0.07) : 0;
-      waistYaw = isMoving ? -s * (isChasing ? 0.14 : 0.07) : 0;
-      chestYaw = isMoving ? -s * (isChasing ? 0.12 : 0.06) : 0;
-
-      // Natural flexed arm carry + opposite arm swing
-      lShoulderX = isMoving ? s * armAmp : -0.14 + idleBreath * 0.03;
-      rShoulderX = isMoving ? -s * armAmp : -0.18 - idleBreath * 0.03;
-      lShoulderZ = -0.08;
-      rShoulderZ = 0.08;
-      lElbowX = isMoving ? -0.45 - Math.max(0, s) * 0.35 : -0.38;
-      rElbowX = isMoving ? -0.45 - Math.max(0, -s) * 0.35 : -0.42;
-
-      if (isWindup) {
-        const k = THREE.MathUtils.clamp(this.stateTimer / windupDur, 0, 1);
-        const slam = this.bossSlamMode;
-        targetPelvisY -= (slam ? 0.10 : 0.05) * k;
-        waistPitch = -0.14 * k;
-        waistYaw = (slam ? 0 : -0.32) * k;
-        chestPitch = -0.26 * k;
-        chestYaw = (slam ? 0 : -0.28) * k;
-        lKneeX += 0.26 * k;
-        rKneeX += 0.26 * k;
-        rShoulderX = (slam ? -2.25 : -1.85) * k;
-        rShoulderZ = (slam ? 0.15 : 0.42) * k;
-        rElbowX = -0.82 * k;
-        lShoulderX = (slam ? -2.15 : -0.65) * k;
-        lShoulderZ = -0.22 * k;
-        lElbowX = -0.75 * k;
-        targetAttackLight = (this.isBoss ? 4.5 : 2.2) * k;
-        leftGlowAlpha = 0.65 * k;
-        rightGlowAlpha = 0.65 * k;
-      } else if (isAttack) {
-        const p = THREE.MathUtils.clamp(this.stateTimer / attackDur, 0, 1);
-        const strike = Math.sin(Math.min(p * 1.4, 1) * Math.PI);
-        const isRight = this.attackSwingHand === 'right';
-        const slam = this.bossSlamMode;
-        waistPitch = 0.22 * strike;
-        waistYaw = (slam ? 0 : isRight ? 0.38 : -0.38) * strike;
-        chestPitch = (slam ? 0.54 : 0.38) * strike;
-        chestYaw = (slam ? 0 : isRight ? 0.46 : -0.46) * strike;
-
-        if (slam) {
-          rShoulderX = -2.1 + 2.55 * p;
-          lShoulderX = -2.0 + 2.45 * p;
-          rElbowX = -0.25;
-          lElbowX = -0.25;
-        } else if (isRight) {
-          rShoulderX = -1.75 + 2.35 * p;
-          rShoulderZ = 0.38 - 0.72 * p;
-          rElbowX = -0.20;
-          lShoulderX = 0.28 * strike;
-          lElbowX = -0.65;
-        } else {
-          lShoulderX = -1.75 + 2.35 * p;
-          lShoulderZ = -0.38 + 0.72 * p;
-          lElbowX = -0.20;
-          rShoulderX = 0.28 * strike;
-          rElbowX = -0.65;
-        }
-
-        if (p < 0.78) {
-          const localT = p / 0.78;
-          const arc = Math.sin(localT * Math.PI);
-          swipeOpacity = arc * 0.92;
-          swipeProgress = localT;
-          targetAttackLight = arc * (this.isBoss ? 8.2 : 4.8);
-          leftGlowAlpha = arc * 0.7;
-          rightGlowAlpha = arc * 0.7;
-          this.swipeArcMesh.scale.set(isRight ? 1 : -1, 1, 1);
-          this.swipeArcMesh.position.set(0, this.stats.hpBarHeight * 0.48, 0.48 * this.stats.scale);
-          this.swipeArcMesh.rotation.set(Math.PI * 0.48, isRight ? -0.36 : 0.36, isRight ? -0.14 : 0.14);
-        }
-      }
+    } else if (isHitstun) {
+      targetHitRecoilShader = 1.0;
+      groundPosZ = -0.16;
     }
 
-    if (isHitstun) {
-      waistPitch = -0.16;
-      chestPitch = -0.30;
-      neckPitch = -0.20;
-      headPitch = -0.15;
-      lShoulderX -= 0.25;
-      rShoulderX -= 0.25;
+    // Smoothly blend shader kinematics uniforms so transitions between walk -> windup -> strike -> walk never pop
+    this.windupAnim = THREE.MathUtils.damp(this.windupAnim, targetWindupShader, 18, dt);
+    this.strikeAnim = THREE.MathUtils.damp(this.strikeAnim, targetStrikeShader, 22, dt);
+    this.hitRecoilAnim = THREE.MathUtils.damp(this.hitRecoilAnim, targetHitRecoilShader, 20, dt);
+
+    if (this.animUniforms) {
+      this.animUniforms.uAnimTime.value = this.animTime;
+      this.animUniforms.uWalkCycle.value = this.gaitPhase;
+      this.animUniforms.uWalkAmp.value = this.walkAmp;
+      this.animUniforms.uWindupAmt.value = this.windupAnim;
+      this.animUniforms.uStrikeAmt.value = this.strikeAnim;
+      this.animUniforms.uSlamMode.value = this.bossSlamMode ? 1 : 0;
+      this.animUniforms.uSwingSide.value = this.attackSwingHand === 'right' ? 1 : -1;
+      this.animUniforms.uHitRecoil.value = this.hitRecoilAnim;
     }
 
-    // Apply smooth damped joint rotations across the entire hierarchy
-    this.rig.pelvis.position.y = THREE.MathUtils.damp(this.rig.pelvis.position.y, targetPelvisY, 14, dt);
-    this.rig.pelvis.rotation.x = THREE.MathUtils.damp(this.rig.pelvis.rotation.x, pelvisPitch, 14, dt);
-    this.rig.pelvis.rotation.y = THREE.MathUtils.damp(this.rig.pelvis.rotation.y, pelvisYaw, 14, dt);
-    this.rig.pelvis.rotation.z = THREE.MathUtils.damp(this.rig.pelvis.rotation.z, pelvisRoll, 14, dt);
+    // Apply smooth damped rigid transforms across pivots
+    this.hoverPivot.position.y = THREE.MathUtils.damp(this.hoverPivot.position.y, targetHoverY, 12, dt);
+    this.groundPivot.position.x = THREE.MathUtils.damp(this.groundPivot.position.x, groundPosX, 13, dt);
+    this.groundPivot.position.y = THREE.MathUtils.damp(this.groundPivot.position.y, groundPosY, 13, dt);
+    this.groundPivot.position.z = THREE.MathUtils.damp(this.groundPivot.position.z, groundPosZ, 15, dt);
+    this.groundPivot.rotation.x = THREE.MathUtils.damp(this.groundPivot.rotation.x, groundRotX, 13, dt);
+    this.groundPivot.rotation.y = THREE.MathUtils.damp(this.groundPivot.rotation.y, groundRotY, 13, dt);
+    this.groundPivot.rotation.z = THREE.MathUtils.damp(this.groundPivot.rotation.z, groundRotZ, 13, dt);
 
-    this.rig.waist.rotation.x = THREE.MathUtils.damp(this.rig.waist.rotation.x, waistPitch, 14, dt);
-    this.rig.waist.rotation.y = THREE.MathUtils.damp(this.rig.waist.rotation.y, waistYaw, 14, dt);
+    this.centerPivot.rotation.x = THREE.MathUtils.damp(this.centerPivot.rotation.x, centerRotX, 14, dt);
+    this.centerPivot.rotation.y = THREE.MathUtils.damp(this.centerPivot.rotation.y, centerRotY, 13, dt);
+    this.centerPivot.rotation.z = THREE.MathUtils.damp(this.centerPivot.rotation.z, centerRotZ, 13, dt);
 
-    this.rig.chest.rotation.x = THREE.MathUtils.damp(this.rig.chest.rotation.x, chestPitch, 15, dt);
-    this.rig.chest.rotation.y = THREE.MathUtils.damp(this.rig.chest.rotation.y, chestYaw, 15, dt);
-
-    this.rig.neck.rotation.x = THREE.MathUtils.damp(this.rig.neck.rotation.x, neckPitch, 13, dt);
-    this.rig.head.rotation.x = THREE.MathUtils.damp(this.rig.head.rotation.x, -chestPitch * 0.55 + headPitch, 13, dt);
-    this.rig.head.rotation.y = THREE.MathUtils.damp(this.rig.head.rotation.y, headYaw, 11, dt);
-
-    if (cat !== 'worm') {
-      this.rig.leftShoulder.rotation.x = THREE.MathUtils.damp(this.rig.leftShoulder.rotation.x, lShoulderX, 16, dt);
-      this.rig.leftShoulder.rotation.z = THREE.MathUtils.damp(this.rig.leftShoulder.rotation.z, lShoulderZ, 14, dt);
-      this.rig.leftElbow.rotation.x = THREE.MathUtils.damp(this.rig.leftElbow.rotation.x, lElbowX, 16, dt);
-
-      this.rig.rightShoulder.rotation.x = THREE.MathUtils.damp(this.rig.rightShoulder.rotation.x, rShoulderX, 16, dt);
-      this.rig.rightShoulder.rotation.z = THREE.MathUtils.damp(this.rig.rightShoulder.rotation.z, rShoulderZ, 14, dt);
-      this.rig.rightElbow.rotation.x = THREE.MathUtils.damp(this.rig.rightElbow.rotation.x, rElbowX, 16, dt);
+    // Ensure group scale stays 1.0 uniformly when alive
+    if (this.spawnFade < 1) {
+      this.spawnFade = Math.min(1, this.spawnFade + dt * 3);
+      this.group.scale.setScalar(this.spawnFade);
     }
 
-    this.rig.leftHip.rotation.x = THREE.MathUtils.damp(this.rig.leftHip.rotation.x, lHipX, 14, dt);
-    this.rig.leftKnee.rotation.x = THREE.MathUtils.damp(this.rig.leftKnee.rotation.x, lKneeX, 14, dt);
-    this.rig.rightHip.rotation.x = THREE.MathUtils.damp(this.rig.rightHip.rotation.x, rHipX, 14, dt);
-    this.rig.rightKnee.rotation.x = THREE.MathUtils.damp(this.rig.rightKnee.rotation.x, rKneeX, 14, dt);
-
+    // Update Melee Swipe Crescent
     this.swipeMat.uniforms.uOpacity.value = swipeOpacity;
     this.swipeMat.uniforms.uProgress.value = swipeProgress;
     this.swipeMat.uniforms.uTime.value = this.animTime;
     this.swipeArcMesh.visible = swipeOpacity > 0.005;
 
-    this.attackLightIntensity = THREE.MathUtils.damp(
-      this.attackLightIntensity,
-      targetAttackLight,
-      targetAttackLight > this.attackLightIntensity ? 22 : 12,
-      dt,
-    );
-    this.attackLight.intensity = this.attackLightIntensity;
+    // Update Windup Telegraph Ring (uniform XZ scale on flat ring)
+    this.windupRingMat.opacity = THREE.MathUtils.damp(this.windupRingMat.opacity, windupOpacity, 16, dt);
+    this.windupRingMesh.visible = this.windupRingMat.opacity > 0.01;
+    if (this.windupRingMesh.visible) {
+      this.windupRingMesh.scale.setScalar(windupScale);
+      this.windupRingMesh.rotation.z = this.animTime * 2.2;
+    }
 
-    const lGlowMat = this.rig.leftClawGlow.material as THREE.SpriteMaterial;
-    const rGlowMat = this.rig.rightClawGlow.material as THREE.SpriteMaterial;
-    lGlowMat.opacity = THREE.MathUtils.damp(lGlowMat.opacity, leftGlowAlpha, 16, dt);
-    rGlowMat.opacity = THREE.MathUtils.damp(rGlowMat.opacity, rightGlowAlpha, 16, dt);
+    // Update Attack Impact Ring
+    this.attackBurstRingMat.opacity = burstOpacity;
+    this.attackBurstRingMesh.visible = burstOpacity > 0.01;
+    if (this.attackBurstRingMesh.visible) {
+      this.attackBurstRingMesh.scale.setScalar(burstScale);
+    }
+
+    // Update Ranged Charge Orb (uniform sphere scale)
+    this.chargeOrbGroup.visible = chargeOrbVisible;
+    if (chargeOrbVisible) {
+      this.chargeOrbGroup.scale.setScalar(chargeOrbScale);
+      const pulse = 0.8 + 0.25 * Math.sin(this.animTime * 22);
+      this.chargeHaloMat.opacity = 0.55 * pulse;
+    }
   }
 
   public dispose(): void {
+    if (this.glbReadyUnsub) {
+      this.glbReadyUnsub();
+      this.glbReadyUnsub = null;
+    }
     this.disposables.forEach((d) => d.dispose());
     this.disposables.length = 0;
   }

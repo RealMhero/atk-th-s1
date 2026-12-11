@@ -1,21 +1,21 @@
-# Firestore Security Specification
+# Security Spec — Aetherknight Firestore Rules
 
 ## 1. Data Invariants
-- `/worldMaps/{mapId}` contains public, non-PII 3D game world geometry and spawn coordinates; `get` is permitted only for valid alphanumeric/underscore/hyphen document IDs (`<= 64` chars), `list` is denied, and writes are strictly restricted to verified administrators (`request.auth.token.email_verified == true` and admin email or `/admins/{uid}` entry).
-- Every array inside `WorldMap` (`portals <= 8`, `guardSpawns <= 16`, `landmarks <= 24`, `monsterSpawns <= 24`, `crystalCoords <= 24`, `treeCoords <= 200`, `rockCoords <= 80`) is strictly bounded and type-checked on its first element.
-- `/playerSaves/{userId}` stores non-PII player combat progression, exact coordinates, transformation state (`isTransformed`), user settings & graphics/audio/camera preferences (`preferences`), gold, bag inventory counts, per-piece gear counts (`pieceCounts` across `starter`/`kings1`/`kings2` x 8 independent slots `helm`, `armor`, `arms`, `boots`, `ring`, `neck`, `sword`, `bow`), independent 8-slot equipped map (`equippedGear`), armor sets, equipped armor/weapon state, and statistics (`userId`, `displayName`, `level`, `exp`, `monstersSlain`, `bossesSlain`, `manaHits`, `highestDamage`, `gold`, `hpPotions`, `divineElixirs`, `manaShards`, `beastTrophies`, `bossCores`, `starterSets`, `kings1Sets`, `kings2Sets`, `pieceCounts`, `equippedSet`, `equippedGear`, `armorEquipped`, `weaponMode`, `isTransformed`, `preferences`, `lastMapId`, `lastPosX`, `lastPosZ`, `lastYaw`, `playerHp`, `updatedAt`); only the authenticated owner (`request.auth.uid == userId`) or verified admin may read/write, and `userId` is immutable.
-- All timestamps (`updatedAt`) must equal `request.time`.
+- Global default-deny rule blocks all unspecified paths and list queries.
+- `/worldMaps/{mapId}` is readable only via single-document `get` with valid ID (`^[a-zA-Z0-9_\-]+$`, `<= 128`); writable only by verified administrators (`email_verified == true` and allowlisted email or `/admins/$(request.auth.uid)`).
+- `/playerSaves/{userId}` is strictly private to the authenticated owner (`request.auth.uid == userId`) or verified admin; stores zero PII (only game UID, displayName, stats, gear, preferences, and realm coordinates). `userId` is immutable after creation, `updatedAt == request.time`, and all numeric/string/map shapes match `firebase-blueprint.json`.
+- `/admins/{userId}` is read-only for the owner/admin and never writable by client SDKs.
 
-## 2. Adversarial Test Payloads
-1. Unauthenticated write to `/worldMaps/village_stamina_v1` -> `PERMISSION_DENIED`.
-2. Non-admin verified user attempt to overwrite `/worldMaps/village_stamina_v1` -> `PERMISSION_DENIED`.
-3. Admin with `email_verified: false` attempt to write `/worldMaps/village_stamina_v1` -> `PERMISSION_DENIED`.
-4. Path poisoning with oversized `mapId` (>128 chars) or invalid characters -> `PERMISSION_DENIED`.
-5. Shadow field injection (`extraAdminFlag: true`) in `worldMaps` or `playerSaves` -> `PERMISSION_DENIED`.
-6. Unbounded array injection (`treeCoords` length > 200) -> `PERMISSION_DENIED`.
-7. Forged `updatedAt` client timestamp (`!= request.time`) -> `PERMISSION_DENIED`.
-8. Cross-user read/write of `/playerSaves/{otherUid}` -> `PERMISSION_DENIED`.
-9. Mutating `userId` field during `/playerSaves/{uid}` update -> `PERMISSION_DENIED`.
-10. Blanket collection list query on `/worldMaps` or `/playerSaves` -> `PERMISSION_DENIED`.
-11. Out-of-bounds `level` (< 1 or > 50), invalid `equippedSet`/`weaponMode`/`equippedGear` values, negative/oversized `pieceCounts`, or negative `monstersSlain`/`bossesSlain`/`highestDamage`/`kings1Sets`/`kings2Sets` in `playerSaves` -> `PERMISSION_DENIED`.
-12. Client write to `/admins/{uid}` -> `PERMISSION_DENIED`.
+## 2. Adversarial "Dirty Dozen" Payloads (All Must Return PERMISSION_DENIED)
+1. **Unauthenticated `playerSaves` write**: `auth == null` writing to `/playerSaves/user123`.
+2. **Cross-user `playerSaves` read/write**: `auth.uid == 'userA'` accessing `/playerSaves/userB`.
+3. **Collection scraping (`list`)**: `list` query on `/worldMaps` or `/playerSaves` or `/admins`.
+4. **Shadow field injection**: adding `"isAdmin": true` or `"godMode": true` on `/playerSaves/userA` create or update.
+5. **Immutable `userId` swap on update**: changing `userId` from `userA` to `userB` inside `/playerSaves/userA`.
+6. **Spoofed timestamp**: passing client timestamp instead of `request.time` for `updatedAt`.
+7. **Unverified email admin spoof**: `email == 'lifeslow34@gmail.com'` with `email_verified == false` writing `/worldMaps/village_stamina_v1`.
+8. **Out-of-bounds level / upgrade poisoning**: `level: 999` or `gearUpgradeLevels.lv50.sword: 99` (`> 15`).
+9. **Invalid `equippedSet` or `equippedGear` tier**: `equippedSet: "starter"` or `"hacked_tier"`.
+10. **String/ID length poisoning**: 500-char `displayName` or non-alphanumeric `lastMapId` (`../etc`).
+11. **Type poisoning in `preferences`**: `targetFps: 999` or `quality: "ultra"`.
+12. **Self-promotion in `/admins/{uid}`**: non-admin writing `/admins/$(auth.uid)`.

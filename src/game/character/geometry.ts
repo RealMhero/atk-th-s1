@@ -501,3 +501,81 @@ export function updateCircleLightningRibbon(slot: CircleLightningSlot, time: num
   const attr = slot.geo.attributes.position as THREE.BufferAttribute;
   attr.needsUpdate = true;
 }
+
+export function createWhiteWeaponGlowShaderMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uIntensity: { value: 0 },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uIntensity;
+      varying vec2 vUv;
+      void main() {
+        if (uIntensity <= 0.004) discard;
+        float w1 = 0.5 + 0.5 * sin(vUv.y * 8.0 - uTime * 4.2);
+        float w2 = 0.5 + 0.5 * sin(vUv.y * 14.0 + uTime * 5.8);
+        float shimmer = mix(0.65, 1.28, w1 * 0.65 + w2 * 0.35);
+        float edgeGlow = 1.0 - abs(vUv.x - 0.5) * 1.85;
+        float ends = smoothstep(0.0, 0.16, vUv.y) * smoothstep(1.0, 0.84, vUv.y);
+        float pulse = 0.78 + 0.22 * sin(uTime * 3.4);
+        vec3 col = vec3(1.55, 1.62, 1.75) * shimmer;
+        float alpha = clamp(max(edgeGlow, 0.0) * ends * pulse * shimmer * uIntensity, 0.0, 1.0);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+}
+
+export function createButterflyAuraShaderMaterial(colorHex: number): THREE.ShaderMaterial {
+  const c = new THREE.Color(colorHex);
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uOpacity: { value: 0 },
+      uColor: { value: c },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uOpacity;
+      uniform vec3 uColor;
+      varying vec2 vUv;
+      void main() {
+        if (uOpacity <= 0.004) discard;
+        vec2 p = (vUv - 0.5) * 2.0;
+        float r = length(p);
+        if (r > 1.0) discard;
+        float ang = atan(p.y, p.x);
+        float flicker = 0.75 + 0.25 * sin(uTime * 11.5 + ang * 3.0) * cos(uTime * 7.2 - r * 5.0);
+        float core = exp(-r * r * 5.2);
+        float ring = exp(-pow((r - 0.56) * 5.4, 2.0)) * 0.55;
+        float alpha = clamp((core * 0.75 + ring) * (1.0 - r) * flicker * uOpacity, 0.0, 1.0);
+        gl_FragColor = vec4(uColor * (1.1 + core * 0.75), alpha);
+      }
+    `,
+  });
+}
+

@@ -100,8 +100,26 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidArmorSetTier(t) {
+      return t is string && t.size() >= 1 && t.size() <= 16
+        && t in ['lv1', 'lv10', 'lv20', 'lv30', 'lv40', 'lv50'];
+    }
+
     function isValidGearSlotTier(t) {
-      return t is string && t in ['none', 'starter', 'kings1', 'kings2'];
+      return t is string && t.size() >= 1 && t.size() <= 16
+        && t in ['none', 'lv1', 'lv10', 'lv20', 'lv30', 'lv40', 'lv50'];
+    }
+
+    function isValidSetCounts(s) {
+      return s is map
+        && s.keys().hasAll(['lv1', 'lv10', 'lv20', 'lv30', 'lv40', 'lv50'])
+        && s.keys().hasOnly(['lv1', 'lv10', 'lv20', 'lv30', 'lv40', 'lv50'])
+        && s.lv1 is number && s.lv1 >= 1 && s.lv1 <= 999
+        && s.lv10 is number && s.lv10 >= 0 && s.lv10 <= 999
+        && s.lv20 is number && s.lv20 >= 0 && s.lv20 <= 999
+        && s.lv30 is number && s.lv30 >= 0 && s.lv30 <= 999
+        && s.lv40 is number && s.lv40 >= 0 && s.lv40 <= 999
+        && s.lv50 is number && s.lv50 >= 0 && s.lv50 <= 999;
     }
 
     function isValidEquippedGear(g) {
@@ -118,61 +136,40 @@ service cloud.firestore {
         && isValidGearSlotTier(g.bow);
     }
 
-    function isValidTierPieceCounts(t) {
+    function isValidTierSlotMap(t) {
       return t is map
         && t.keys().hasAll(['helm', 'armor', 'arms', 'boots', 'ring', 'neck', 'sword', 'bow'])
-        && t.keys().hasOnly(['helm', 'armor', 'arms', 'boots', 'ring', 'neck', 'sword', 'bow'])
-        && t.helm is number && t.helm >= 0 && t.helm <= 999
-        && t.armor is number && t.armor >= 0 && t.armor <= 999
-        && t.arms is number && t.arms >= 0 && t.arms <= 999
-        && t.boots is number && t.boots >= 0 && t.boots <= 999
-        && t.ring is number && t.ring >= 0 && t.ring <= 999
-        && t.neck is number && t.neck >= 0 && t.neck <= 999
-        && t.sword is number && t.sword >= 0 && t.sword <= 999
-        && t.bow is number && t.bow >= 0 && t.bow <= 999;
+        && t.keys().hasOnly(['helm', 'armor', 'arms', 'boots', 'ring', 'neck', 'sword', 'bow']);
     }
 
-    function isValidPieceCounts(p) {
-      return p is map
-        && p.keys().hasAll(['starter', 'kings1', 'kings2'])
-        && p.keys().hasOnly(['starter', 'kings1', 'kings2'])
-        && isValidTierPieceCounts(p.starter)
-        && isValidTierPieceCounts(p.kings1)
-        && isValidTierPieceCounts(p.kings2);
+    function isValidTierNumbersMap(m) {
+      return m is map
+        && m.keys().hasAll(['lv1', 'lv10', 'lv20', 'lv30', 'lv40', 'lv50'])
+        && m.keys().hasOnly(['lv1', 'lv10', 'lv20', 'lv30', 'lv40', 'lv50'])
+        && isValidTierSlotMap(m.lv1)
+        && isValidTierSlotMap(m.lv10)
+        && isValidTierSlotMap(m.lv20)
+        && isValidTierSlotMap(m.lv30)
+        && isValidTierSlotMap(m.lv40)
+        && isValidTierSlotMap(m.lv50);
     }
 
     function isValidPreferences(p) {
       return p is map
         && p.keys().hasAll(['cameraPreset', 'atmosphere', 'muted', 'quality', 'targetFps', 'hdrEnabled', 'freezeScenery', 'showProfiler'])
         && p.keys().hasOnly(['cameraPreset', 'atmosphere', 'muted', 'quality', 'targetFps', 'hdrEnabled', 'freezeScenery', 'showProfiler'])
-        && p.cameraPreset is string && p.cameraPreset in ['close', 'standard', 'scenic']
-        && p.atmosphere is string && p.atmosphere in ['day', 'twilight']
+        && p.cameraPreset is string && p.cameraPreset.size() <= 16 && p.cameraPreset in ['close', 'standard', 'scenic']
+        && p.atmosphere is string && p.atmosphere.size() <= 16 && p.atmosphere in ['day', 'twilight']
         && p.muted is bool
-        && p.quality is string && p.quality in ['low', 'medium', 'high']
-        && ((p.targetFps is string && p.targetFps == 'max') || (p.targetFps is number && p.targetFps in [30, 45, 60, 90, 120, 144]))
+        && p.quality is string && p.quality.size() <= 16 && p.quality in ['low', 'medium', 'high']
+        && ((p.targetFps is string && p.targetFps.size() <= 16 && p.targetFps == 'max') || (p.targetFps is number && p.targetFps in [30, 45, 60, 90, 120, 144]))
         && p.hdrEnabled is bool
         && p.freezeScenery is bool
         && p.showProfiler is bool;
     }
 
-    function isValidPlayerSave(data) {
-      return data.keys().hasAll([
-        'userId', 'displayName', 'level', 'exp', 'monstersSlain', 'bossesSlain',
-        'manaHits', 'highestDamage', 'gold', 'hpPotions', 'expPotions', 'divineElixirs',
-        'manaShards', 'ancientKeys', 'magicScrolls', 'beastTrophies', 'bossCores',
-        'starterSets', 'kings1Sets', 'kings2Sets', 'pieceCounts', 'equippedSet', 'equippedGear', 'armorEquipped', 'weaponMode',
-        'isTransformed', 'preferences',
-        'lastMapId', 'lastPosX', 'lastPosZ', 'lastYaw', 'playerHp', 'updatedAt'
-      ])
-        && data.keys().hasOnly([
-          'userId', 'displayName', 'level', 'exp', 'monstersSlain', 'bossesSlain',
-          'manaHits', 'highestDamage', 'gold', 'hpPotions', 'expPotions', 'divineElixirs',
-          'manaShards', 'ancientKeys', 'magicScrolls', 'beastTrophies', 'bossCores',
-          'starterSets', 'kings1Sets', 'kings2Sets', 'pieceCounts', 'equippedSet', 'equippedGear', 'armorEquipped', 'weaponMode',
-          'isTransformed', 'preferences',
-          'lastMapId', 'lastPosX', 'lastPosZ', 'lastYaw', 'playerHp', 'updatedAt'
-        ])
-        && isValidId(data.userId)
+    function isValidPlayerStats(data) {
+      return isValidId(data.userId)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48
         && data.level is number && data.level >= 1 && data.level <= 50
         && data.exp is number && data.exp >= 0 && data.exp <= 10000000
@@ -181,30 +178,73 @@ service cloud.firestore {
         && data.manaHits is number && data.manaHits >= 0 && data.manaHits <= 10000000
         && data.highestDamage is number && data.highestDamage >= 0 && data.highestDamage <= 10000000
         && data.gold is number && data.gold >= 0 && data.gold <= 10000000
-        && data.hpPotions is number && data.hpPotions >= 0 && data.hpPotions <= 999
+        && data.playerHp is number && data.playerHp >= 0 && data.playerHp <= 500000;
+    }
+
+    function isValidPlayerBag(data) {
+      return data.hpPotions is number && data.hpPotions >= 0 && data.hpPotions <= 999
         && data.expPotions is number && data.expPotions >= 0 && data.expPotions <= 999
         && data.divineElixirs is number && data.divineElixirs >= 0 && data.divineElixirs <= 999
+        && data.warpScrolls is number && data.warpScrolls >= 0 && data.warpScrolls <= 999
         && data.manaShards is number && data.manaShards >= 0 && data.manaShards <= 9999
         && data.ancientKeys is number && data.ancientKeys >= 0 && data.ancientKeys <= 9999
         && data.magicScrolls is number && data.magicScrolls >= 0 && data.magicScrolls <= 9999
         && data.beastTrophies is number && data.beastTrophies >= 0 && data.beastTrophies <= 9999
         && data.bossCores is number && data.bossCores >= 0 && data.bossCores <= 999
+        && data.crystalSeals is number && data.crystalSeals >= 0 && data.crystalSeals <= 9999999
+        && data.upgradeStonesNormal is number && data.upgradeStonesNormal >= 0 && data.upgradeStonesNormal <= 99999
+        && data.upgradeStonesHigh is number && data.upgradeStonesHigh >= 0 && data.upgradeStonesHigh <= 9999
+        && data.upgradeStonesSuper is number && data.upgradeStonesSuper >= 0 && data.upgradeStonesSuper <= 9999
+        && data.miningGloves is number && data.miningGloves >= 0 && data.miningGloves <= 999
+        && data.miningGloveDurability is number && data.miningGloveDurability >= 0 && data.miningGloveDurability <= 100;
+    }
+
+    function isValidPlayerGearAndState(data) {
+      return isValidSetCounts(data.setCounts)
         && data.starterSets is number && data.starterSets >= 1 && data.starterSets <= 999
         && data.kings1Sets is number && data.kings1Sets >= 0 && data.kings1Sets <= 999
         && data.kings2Sets is number && data.kings2Sets >= 0 && data.kings2Sets <= 999
-        && isValidPieceCounts(data.pieceCounts)
-        && data.equippedSet is string && data.equippedSet in ['starter', 'kings1', 'kings2']
+        && isValidTierNumbersMap(data.pieceCounts)
+        && isValidTierNumbersMap(data.gearUpgradeLevels)
+        && isValidArmorSetTier(data.equippedSet)
         && isValidEquippedGear(data.equippedGear)
         && data.armorEquipped is bool
-        && data.weaponMode is string && data.weaponMode in ['sword', 'bow']
+        && data.weaponMode is string && data.weaponMode.size() <= 16 && data.weaponMode in ['sword', 'bow']
         && data.isTransformed is bool
         && isValidPreferences(data.preferences)
         && isValidId(data.lastMapId) && data.lastMapId.size() <= 64
         && data.lastPosX is number && data.lastPosX >= -500 && data.lastPosX <= 500
         && data.lastPosZ is number && data.lastPosZ >= -500 && data.lastPosZ <= 500
         && data.lastYaw is number && data.lastYaw >= -20 && data.lastYaw <= 20
-        && data.playerHp is number && data.playerHp >= 0 && data.playerHp <= 500000
         && data.updatedAt is timestamp;
+    }
+
+    function isValidPlayerSave(data) {
+      return data.keys().hasAll([
+        'userId', 'displayName', 'level', 'exp', 'monstersSlain', 'bossesSlain',
+        'manaHits', 'highestDamage', 'gold', 'hpPotions', 'expPotions', 'divineElixirs',
+        'warpScrolls', 'manaShards', 'ancientKeys', 'magicScrolls', 'beastTrophies', 'bossCores',
+        'crystalSeals', 'upgradeStonesNormal', 'upgradeStonesHigh', 'upgradeStonesSuper',
+        'miningGloves', 'miningGloveDurability',
+        'setCounts', 'starterSets', 'kings1Sets', 'kings2Sets',
+        'pieceCounts', 'gearUpgradeLevels', 'equippedSet', 'equippedGear', 'armorEquipped', 'weaponMode',
+        'isTransformed', 'preferences',
+        'lastMapId', 'lastPosX', 'lastPosZ', 'lastYaw', 'playerHp', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'userId', 'displayName', 'level', 'exp', 'monstersSlain', 'bossesSlain',
+          'manaHits', 'highestDamage', 'gold', 'hpPotions', 'expPotions', 'divineElixirs',
+          'warpScrolls', 'manaShards', 'ancientKeys', 'magicScrolls', 'beastTrophies', 'bossCores',
+          'crystalSeals', 'upgradeStonesNormal', 'upgradeStonesHigh', 'upgradeStonesSuper',
+          'miningGloves', 'miningGloveDurability',
+          'setCounts', 'starterSets', 'kings1Sets', 'kings2Sets',
+          'pieceCounts', 'gearUpgradeLevels', 'equippedSet', 'equippedGear', 'armorEquipped', 'weaponMode',
+          'isTransformed', 'preferences',
+          'lastMapId', 'lastPosX', 'lastPosZ', 'lastYaw', 'playerHp', 'updatedAt'
+        ])
+        && isValidPlayerStats(data)
+        && isValidPlayerBag(data)
+        && isValidPlayerGearAndState(data);
     }
 
     match /worldMaps/{mapId} {
@@ -246,8 +286,11 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'displayName', 'level', 'exp', 'monstersSlain', 'bossesSlain',
           'manaHits', 'highestDamage', 'gold', 'hpPotions', 'expPotions', 'divineElixirs',
-          'manaShards', 'ancientKeys', 'magicScrolls', 'beastTrophies', 'bossCores',
-          'starterSets', 'kings1Sets', 'kings2Sets', 'pieceCounts', 'equippedSet', 'equippedGear', 'armorEquipped', 'weaponMode',
+          'warpScrolls', 'manaShards', 'ancientKeys', 'magicScrolls', 'beastTrophies', 'bossCores',
+          'crystalSeals', 'upgradeStonesNormal', 'upgradeStonesHigh', 'upgradeStonesSuper',
+          'miningGloves', 'miningGloveDurability',
+          'setCounts', 'starterSets', 'kings1Sets', 'kings2Sets',
+          'pieceCounts', 'gearUpgradeLevels', 'equippedSet', 'equippedGear', 'armorEquipped', 'weaponMode',
           'isTransformed', 'preferences',
           'lastMapId', 'lastPosX', 'lastPosZ', 'lastYaw', 'playerHp', 'updatedAt'
         ]);

@@ -1,483 +1,599 @@
 import {
   ARMOR_SET_DEFS,
+  ARMOR_SET_ORDER,
   type ArmorSetTier,
   createInitialPieceCounts,
+  createInitialUpgradeLevels,
   type EquippedGearMap,
   GEAR_PIECE_ORDER,
   type GearPieceCounts,
   type GearPieceSlot,
+  type GearUpgradeLevels,
 } from './progression';
+import type { WeaponMode } from './character/types';
 
 export type SetPieceKey = GearPieceSlot;
-export type GearPieceItemId = `piece_${ArmorSetTier}_${GearPieceSlot}`;
+
+export type GearPieceItemId = `gear_${ArmorSetTier}_${GearPieceSlot}`;
+
+export type FullSetBagItemId =
+  | 'set_lv1'
+  | 'set_lv10'
+  | 'set_lv20'
+  | 'set_lv30'
+  | 'set_lv40'
+  | 'set_lv50';
 
 export type BagItemId =
   | 'hp_potion'
   | 'exp_potion'
   | 'divine_elixir'
-  | 'mana_shard'
+  | 'warp_scroll'
   | 'ancient_key'
+  | 'mana_shard'
   | 'magic_scroll'
   | 'beast_trophy'
   | 'boss_core'
-  | 'set_starter'
-  | 'set_kings1'
-  | 'set_kings2'
-  | 'knight_sword_set'
-  | 'celestial_bow'
-  | 'silver_plate_armor'
+  | 'crystal_seal'
+  | 'upgrade_stone_normal'
+  | 'upgrade_stone_high'
+  | 'upgrade_stone_super'
+  | 'mining_gloves'
   | 'knight_helm'
+  | 'silver_plate_armor'
   | 'knight_gauntlets'
   | 'knight_greaves'
-  | 'aether_pendant'
   | 'lion_ring'
+  | 'aether_pendant'
+  | 'knight_sword_set'
+  | 'celestial_bow'
+  | FullSetBagItemId
   | GearPieceItemId;
 
-export type EquipSlotId = 'helm' | 'arms' | 'neck' | 'armor' | 'weapon' | 'sword' | 'bow' | 'ring' | 'boots';
+export type BagItemCategory = 'equipment' | 'consumable' | 'material' | 'quest';
 
-export type BagItemCategory = 'consumable' | 'material' | 'quest' | 'equipment';
-
-export type BagItemRarity = 'common' | 'rare' | 'epic' | 'legendary';
+export interface BagItemDef {
+  id: BagItemId;
+  nameTh: string;
+  category: BagItemCategory;
+  shortEffect: string;
+  rarity: 'common' | 'rare' | 'epic' | 'legendary';
+  buyGold?: number;
+  sellGold?: number;
+  expValue?: number;
+  setTier?: ArmorSetTier;
+  pieceSlot?: GearPieceSlot;
+}
 
 export interface InventoryState {
   gold: number;
   hpPotions: number;
   expPotions: number;
   divineElixirs: number;
+  warpScrolls: number;
   manaShards: number;
   ancientKeys: number;
   magicScrolls: number;
   beastTrophies: number;
   bossCores: number;
-  starterSets: number;
-  kings1Sets: number;
-  kings2Sets: number;
+  crystalSeals: number;
+  upgradeStonesNormal: number;
+  upgradeStonesHigh: number;
+  upgradeStonesSuper: number;
+  miningGloves: number;
+  miningGloveDurability: number;
+  setCounts: Record<ArmorSetTier, number>;
   pieceCounts: GearPieceCounts;
+  gearUpgradeLevels: GearUpgradeLevels;
 }
 
 export const DEFAULT_INVENTORY: InventoryState = {
-  gold: 250,
+  gold: 420,
   hpPotions: 5,
-  expPotions: 0,
+  expPotions: 1,
   divineElixirs: 2,
+  warpScrolls: 3,
   manaShards: 0,
   ancientKeys: 0,
   magicScrolls: 0,
   beastTrophies: 0,
   bossCores: 0,
-  starterSets: 1,
-  kings1Sets: 0,
-  kings2Sets: 0,
+  crystalSeals: 0,
+  upgradeStonesNormal: 0,
+  upgradeStonesHigh: 0,
+  upgradeStonesSuper: 0,
+  miningGloves: 0,
+  miningGloveDurability: 0,
+  setCounts: {
+    lv1: 1,
+    lv10: 0,
+    lv20: 0,
+    lv30: 0,
+    lv40: 0,
+    lv50: 0,
+  },
   pieceCounts: createInitialPieceCounts(1),
+  gearUpgradeLevels: createInitialUpgradeLevels(),
 };
 
-export function getSetPieceIconPath(tier: ArmorSetTier, piece: SetPieceKey): string {
-  return `/ui/sets/${tier}_${piece}.webp`;
-}
-
-export function makeGearPieceItemId(tier: ArmorSetTier, piece: GearPieceSlot): GearPieceItemId {
-  return `piece_${tier}_${piece}`;
-}
-
-export function parseGearPieceItemId(itemId: string): { tier: ArmorSetTier; piece: GearPieceSlot } | null {
-  if (!itemId.startsWith('piece_')) return null;
-  const parts = itemId.split('_');
-  if (parts.length !== 3) return null;
-  const tier = parts[1] as ArmorSetTier;
-  const piece = parts[2] as GearPieceSlot;
-  if ((tier === 'starter' || tier === 'kings1' || tier === 'kings2') && GEAR_PIECE_ORDER.includes(piece)) {
-    return { tier, piece };
-  }
-  return null;
-}
-
 export const PIECE_SLOT_LABEL_TH: Record<GearPieceSlot, string> = {
-  helm: 'ส่วนหัว',
-  armor: 'ส่วนตัว',
-  arms: 'ส่วนแขน',
-  boots: 'ส่วนขา',
-  ring: 'ส่วนแหวน',
-  neck: 'ส่วนสร้อย',
-  sword: 'ดาบโล่',
+  helm: 'หมวกเกราะ',
+  armor: 'เสื้อเกราะ',
+  arms: 'ปลอกแขน/ถุงมือ',
+  boots: 'รองเท้า/สนับแข้ง',
+  ring: 'แหวน',
+  neck: 'สร้อยคอ',
+  sword: 'ดาบและโล่',
   bow: 'คันธนู',
 };
 
-export const SET_PIECE_NAMES_TH: Record<ArmorSetTier, Record<SetPieceKey, string>> = {
-  starter: {
-    helm: 'หมวกเหล็กเริ่มต้น',
-    armor: 'เกราะอกเหล็กเริ่มต้น',
-    arms: 'ปลอกแขนเริ่มต้น',
-    boots: 'สนับแข้งเริ่มต้น',
-    ring: 'แหวนอัศวินเริ่มต้น',
-    neck: 'สร้อยคริสตัลเริ่มต้น',
-    sword: 'ดาบเหล็กเริ่มต้น',
-    bow: 'ธนูไม้เริ่มต้น',
+export const SET_PIECE_NAMES_TH: Record<ArmorSetTier, Record<GearPieceSlot, string>> = {
+  lv1: {
+    helm: 'หมวกเหล็กฝึกหัด (Lv.1)',
+    armor: 'เสื้อเกราะนักรบฝึกหัด (Lv.1)',
+    arms: 'ถุงมือหนังฝึกหัด (Lv.1)',
+    boots: 'รองเท้าหนังฝึกหัด (Lv.1)',
+    ring: 'แหวนอัศวินฝึกหัด (Lv.1)',
+    neck: 'สร้อยคริสตัลฝึกหัด (Lv.1)',
+    sword: 'ดาบโล่ฝึกหัด (Lv.1)',
+    bow: 'ธนูไม้ฝึกหัด (Lv.1)',
   },
-  kings1: {
-    helm: 'มงกุฎเหล็ก Set Kings I',
-    armor: 'เกราะราชัน Set Kings I',
-    arms: 'ปลอกแขนทอง Set Kings I',
-    boots: 'รองเท้าเกราะ Set Kings I',
-    ring: 'แหวนราชัน Set Kings I',
-    neck: 'สร้อยไพลิน Set Kings I',
-    sword: 'ดาบราชัน Set Kings I',
-    bow: 'ธนูปีกทอง Set Kings I',
+  lv10: {
+    helm: 'หมวกเหล็กกล้ารุ่งอรุณ (Lv.10)',
+    armor: 'เกราะเหล็กกล้ารุ่งอรุณ (Lv.10)',
+    arms: 'ถุงมือเหล็กกล้า (Lv.10)',
+    boots: 'สนับแข้งเหล็กกล้า (Lv.10)',
+    ring: 'แหวนรุ่งอรุณ (Lv.10)',
+    neck: 'สร้อยรุ่งอรุณ (Lv.10)',
+    sword: 'ดาบโล่เหล็กกล้า (Lv.10)',
+    bow: 'ธนูเหล็กกล้า (Lv.10)',
   },
-  kings2: {
-    helm: 'มหาเศียรราชสีห์ Set Kings II',
-    armor: 'มหาเกราะเซราฟ Set Kings II',
-    arms: 'ปลอกแขนราชสีห์ Set Kings II',
-    boots: 'สนับแข้งเทพ Set Kings II',
-    ring: 'แหวนราชสีห์ Set Kings II',
-    neck: 'สร้อยมหาเวท Set Kings II',
-    sword: 'ดาบสายฟ้าราชัน Set Kings II',
-    bow: 'ธนูสายฟ้าเทพ Set Kings II',
+  lv20: {
+    helm: 'หมวกองครักษ์ราชันย์ (Lv.20)',
+    armor: 'เกราะองครักษ์ราชันย์ (Lv.20)',
+    arms: 'ปลอกแขนราชันย์ (Lv.20)',
+    boots: 'สนับแข้งราชันย์ (Lv.20)',
+    ring: 'แหวนราชันย์ (Lv.20)',
+    neck: 'สร้อยราชันย์ (Lv.20)',
+    sword: 'ดาบโล่องครักษ์ราชันย์ (Lv.20)',
+    bow: 'ธนูทองคำราชันย์ (Lv.20)',
+  },
+  lv30: {
+    helm: 'หมวกขุนพลปีกแสง (Lv.30)',
+    armor: 'เกราะขุนพลปีกแสง (Lv.30)',
+    arms: 'ปลอกแขนปีกแสง (Lv.30)',
+    boots: 'รองเท้าเกราะปีกแสง (Lv.30)',
+    ring: 'แหวนขุนพลปีกแสง (Lv.30)',
+    neck: 'สร้อยขุนพลปีกแสง (Lv.30)',
+    sword: 'ดาบโล่ปีกแสง (Lv.30)',
+    bow: 'ธนูปีกแสง (Lv.30)',
+  },
+  lv40: {
+    helm: 'หมวกมหาอัศวินสวรรค์ (Lv.40)',
+    armor: 'เกราะมหาอัศวินสวรรค์ (Lv.40)',
+    arms: 'ปลอกแขนสวรรค์ (Lv.40)',
+    boots: 'สนับแข้งสวรรค์ (Lv.40)',
+    ring: 'แหวนมหาอัศวิน (Lv.40)',
+    neck: 'สร้อยมหาอัศวิน (Lv.40)',
+    sword: 'ดาบศักดิ์สิทธิ์สวรรค์ (Lv.40)',
+    bow: 'ธนูเทพสวรรค์ (Lv.40)',
+  },
+  lv50: {
+    helm: 'มงกุฎเทพเซราฟิม (Lv.50)',
+    armor: 'เกราะปีกเซราฟิมนิรันดร์ (Lv.50)',
+    arms: 'ปลอกแขนเซราฟิม (Lv.50)',
+    boots: 'สนับแข้งเซราฟิม (Lv.50)',
+    ring: 'แหวนจักรพรรดิเซราฟิม (Lv.50)',
+    neck: 'สร้อยดาราเซราฟิม (Lv.50)',
+    sword: 'มหาดาบเซราฟิมนิรันดร์ (Lv.50)',
+    bow: 'มหาธนูเซราฟิมนิรันดร์ (Lv.50)',
   },
 };
 
-export interface BagItemDef {
-  id: BagItemId;
-  nameTh: string;
-  category: BagItemCategory;
-  rarity: BagItemRarity;
-  shortEffect: string;
-  description: string;
-  buyGold?: number;
-  sellGold?: number;
-  expValue?: number;
-  healPct?: number;
-  equipSlot?: EquipSlotId;
-  pieceSlot?: GearPieceSlot;
-  setTier?: ArmorSetTier;
-  requiredLevel?: number;
+export function makeGearPieceItemId(tier: ArmorSetTier, piece: GearPieceSlot): GearPieceItemId {
+  return `gear_${tier}_${piece}`;
 }
 
-function buildGearPieceItemDefs(): Record<GearPieceItemId, BagItemDef> {
-  const out = {} as Record<GearPieceItemId, BagItemDef>;
-  const tiers: ArmorSetTier[] = ['starter', 'kings1', 'kings2'];
-  for (const tier of tiers) {
-    const def = ARMOR_SET_DEFS[tier];
-    const rarity: BagItemRarity = tier === 'kings2' ? 'legendary' : tier === 'kings1' ? 'epic' : 'common';
-    for (const piece of GEAR_PIECE_ORDER) {
-      const id = makeGearPieceItemId(tier, piece);
-      out[id] = {
-        id,
-        nameTh: SET_PIECE_NAMES_TH[tier][piece],
-        category: 'equipment',
-        rarity,
-        shortEffect: `Lv.${def.requiredLevel}+ · ${PIECE_SLOT_LABEL_TH[piece]} · ${def.shortName}`,
-        description: `ชิ้นส่วน ${PIECE_SLOT_LABEL_TH[piece]} ของ ${def.nameTh} สวมใส่แยกชิ้นเพื่อแสดงรูปลักษณ์ 3D และเสริมพลังเฉพาะส่วนทันที (กำหนด Lv.${def.requiredLevel}+)`,
-        sellGold: Math.max(25, Math.round(def.sellGold / 5)),
-        equipSlot: piece,
-        pieceSlot: piece,
-        setTier: tier,
-        requiredLevel: def.requiredLevel,
-      };
-    }
-  }
-  return out;
+export function makeFullSetBagItemId(tier: ArmorSetTier): FullSetBagItemId {
+  return `set_${tier}` as FullSetBagItemId;
 }
+
+export function parseGearPieceItemId(
+  itemId: string,
+): { tier: ArmorSetTier; piece: GearPieceSlot } | null {
+  if (!itemId.startsWith('gear_')) return null;
+  const parts = itemId.split('_');
+  if (parts.length !== 3) return null;
+  const tier = parts[1];
+  const piece = parts[2] as GearPieceSlot;
+  if (!ARMOR_SET_ORDER.includes(tier as ArmorSetTier)) return null;
+  if (!GEAR_PIECE_ORDER.includes(piece)) return null;
+  return { tier: tier as ArmorSetTier, piece };
+}
+
+export function getSetPieceIconPath(tier: ArmorSetTier, piece: SetPieceKey): string {
+  const lvNum = tier.replace('lv', '');
+  if (piece === 'helm' || piece === 'armor' || piece === 'arms' || piece === 'boots') {
+    return `/ui/sets/lv${lvNum}_${piece}.webp`;
+  }
+  const legacyPrefix =
+    tier === 'lv1' || tier === 'lv10'
+      ? 'starter'
+      : tier === 'lv20' || tier === 'lv30'
+        ? 'kings1'
+        : 'kings2';
+  return `/ui/sets/${legacyPrefix}_${piece}.webp`;
+}
+
+const RARITY_BY_TIER: Record<ArmorSetTier, 'common' | 'rare' | 'epic' | 'legendary'> = {
+  lv1: 'common',
+  lv10: 'rare',
+  lv20: 'rare',
+  lv30: 'epic',
+  lv40: 'epic',
+  lv50: 'legendary',
+};
+
+const BUY_PIECE_GOLD_BY_TIER: Partial<Record<ArmorSetTier, Record<GearPieceSlot, number>>> = {
+  lv1: { helm: 120, armor: 180, arms: 110, boots: 120, ring: 140, neck: 150, sword: 160, bow: 160 },
+  lv10: { helm: 360, armor: 540, arms: 320, boots: 350, ring: 420, neck: 440, sword: 480, bow: 480 },
+  lv20: { helm: 850, armor: 1280, arms: 760, boots: 820, ring: 960, neck: 1020, sword: 1150, bow: 1150 },
+  lv30: { helm: 1950, armor: 2800, arms: 1750, boots: 1880, ring: 2200, neck: 2350, sword: 2600, bow: 2600 },
+};
+
+const SELL_PIECE_GOLD_BY_TIER: Record<ArmorSetTier, number> = {
+  lv1: 28,
+  lv10: 75,
+  lv20: 190,
+  lv30: 420,
+  lv40: 920,
+  lv50: 2100,
+};
+
+const PIECE_EFFECT_TH: Record<GearPieceSlot, string> = {
+  helm: 'เพิ่มพลังป้องกัน, HP สูงสุด และคริติคอลส่วนหัว',
+  armor: 'เกราะหลัก เพิ่มพลังชีวิต HP และป้องกันสูงมาก',
+  arms: 'เสริมพลังโจมตี แม่นยำคริติคอล และป้องกันแขน',
+  boots: 'เสริม HP พลังป้องกัน และความคล่องแคล่วช่วงล่าง',
+  ring: 'เสริมอัตราคริติคอลและพลังโจมตีอย่างโดดเด่น',
+  neck: 'เสริม HP พลังโจมตี และโบนัสป้องกันสมดุล',
+  sword: 'เพิ่มพลังโจมตีสายดาบโล่ (สลับเป็นถือดาบ)',
+  bow: 'เพิ่มพลังโจมตีสายธนู (สลับเป็นถือธนู)',
+};
+
+const GENERATED_PIECE_DEFS: Record<GearPieceItemId, BagItemDef> = {} as Record<GearPieceItemId, BagItemDef>;
+for (const tier of ARMOR_SET_ORDER) {
+  const setDef = ARMOR_SET_DEFS[tier];
+  for (const piece of GEAR_PIECE_ORDER) {
+    const id = makeGearPieceItemId(tier, piece);
+    GENERATED_PIECE_DEFS[id] = {
+      id,
+      nameTh: SET_PIECE_NAMES_TH[tier][piece],
+      category: 'equipment',
+      shortEffect: `${PIECE_EFFECT_TH[piece]} (กำหนด Lv.${setDef.requiredLevel}+)`,
+      rarity: RARITY_BY_TIER[tier],
+      buyGold: BUY_PIECE_GOLD_BY_TIER[tier]?.[piece],
+      sellGold: SELL_PIECE_GOLD_BY_TIER[tier],
+      setTier: tier,
+      pieceSlot: piece,
+    };
+  }
+}
+
+export const SHOP_EQUIPMENT_TIERS: readonly ArmorSetTier[] = ['lv1', 'lv10', 'lv20', 'lv30'];
 
 export const BAG_ITEM_DEFS: Record<BagItemId, BagItemDef> = {
   hp_potion: {
     id: 'hp_potion',
-    nameTh: 'ขวดยาฟื้นฟูพลังชีวิต (HP)',
+    nameTh: 'ยาฟื้นพลัง HP',
     category: 'consumable',
+    shortEffect: 'ฟื้นฟู HP 45% ทันที (กด [H] หรือแตะ)',
     rarity: 'common',
-    shortEffect: 'ฟื้นฟู HP +45%',
-    description: 'โอสถสีทับทิมเข้มข้นตราสิงโต ฟื้นฟูพลังชีวิต 45% ของ HP สูงสุดทันทีระหว่างการต่อสู้',
-    buyGold: 45,
-    sellGold: 15,
-    healPct: 0.45,
+    buyGold: 35,
+    sellGold: 10,
   },
   exp_potion: {
     id: 'exp_potion',
-    nameTh: 'ขวดยาอัพ Exp (EXP)',
+    nameTh: 'น้ำยาเพิ่ม EXP',
     category: 'consumable',
-    rarity: 'epic',
-    shortEffect: 'กดใช้ +180 EXP · ขาย 45 ทอง',
-    description: 'ขวดยาเรืองแสงดาราจักรแห่งประสบการณ์ ดื่มเพื่อรับค่า EXP +180 ทันที หรือขายแลกทอง',
+    shortEffect: 'กดใช้รับค่าประสบการณ์ +180 EXP ทันที',
+    rarity: 'rare',
     sellGold: 45,
     expValue: 180,
   },
   divine_elixir: {
     id: 'divine_elixir',
-    nameTh: 'ยาชุบพลังเซราฟิม',
+    nameTh: 'ยาเซราฟิมสวรรค์',
     category: 'consumable',
+    shortEffect: 'ฟื้นฟูพลังชีวิตเต็ม 100% ทันที',
     rarity: 'epic',
-    shortEffect: 'ฟื้นฟู HP 100%',
-    description: 'น้ำอมฤตแห่งปราสาทลอยฟ้า ฟื้นฟูพลังชีวิตเต็ม 100% พร้อมระเบิดแสงศักดิ์สิทธิ์',
     buyGold: 140,
     sellGold: 55,
-    healPct: 1.0,
+  },
+  warp_scroll: {
+    id: 'warp_scroll',
+    nameTh: 'ใบวาร์ปกลับหมู่บ้าน',
+    category: 'consumable',
+    shortEffect: 'วาร์ปกลับสู่หมู่บ้านสเตมิน่าทันทีจากทุกแผนที่',
+    rarity: 'rare',
+    buyGold: 80,
+    sellGold: 20,
   },
   ancient_key: {
     id: 'ancient_key',
-    nameTh: 'กุญแจทองโบราณ',
+    nameTh: 'กุญแจโบราณ',
     category: 'quest',
-    rarity: 'epic',
-    shortEffect: 'ไอเทมเควส · ใช้รับ +120 ทอง & +80 EXP',
-    description: 'กุญแจสิงโตทองคำสำหรับภารกิจโบราณสถาน สามารถใช้ไขขุมทรัพย์รับ +120 ทอง +80 EXP หรือขาย 75 ทอง',
-    sellGold: 75,
+    shortEffect: 'กดใช้เปิดหีบสมบัติรับ +120 ทอง & +80 EXP',
+    rarity: 'rare',
+    sellGold: 60,
     expValue: 80,
   },
   mana_shard: {
     id: 'mana_shard',
     nameTh: 'ผลึกอัญมณีเวทมนตร์',
-    category: 'quest',
+    category: 'material',
+    shortEffect: 'กดใช้ดูดซับพลังเวท (+60 EXP) หรือขายแลกทอง',
     rarity: 'rare',
-    shortEffect: 'ไอเทมเควส · กดใช้ +60 EXP · ขาย 35 ทอง',
-    description: 'ผลึกอัญมณีเวทมนตร์ส่องประกาย ดรอปจากคริสตัลและมอนสเตอร์ ใช้ดูดซับ EXP หรือส่งเควส',
-    sellGold: 35,
+    sellGold: 25,
     expValue: 60,
   },
   magic_scroll: {
     id: 'magic_scroll',
-    nameTh: 'ม้วนคัมภีร์เวทมนตร์',
+    nameTh: 'คัมภีร์โบราณ',
     category: 'quest',
-    rarity: 'rare',
-    shortEffect: 'ไอเทมเควส · กดใช้ +120 EXP · ขาย 65 ทอง',
-    description: 'ม้วนคัมภีร์อักขระโบราณประทับตราสิงโต ใช้ศึกษารับ +120 EXP หรือจำหน่ายให้ร้านค้า',
-    sellGold: 65,
+    shortEffect: 'กดใช้ศึกษาคัมภีร์รับ +120 EXP หรือขาย 50 ทอง',
+    rarity: 'epic',
+    sellGold: 50,
     expValue: 120,
   },
   beast_trophy: {
     id: 'beast_trophy',
-    nameTh: 'เขี้ยวอสูรป่า',
-    category: 'material',
+    nameTh: 'เขี้ยวอสูร',
+    category: 'quest',
+    shortEffect: 'วัตถุดิบจากมอนสเตอร์ ขายในร้านค้าได้ 18 ทอง',
     rarity: 'common',
-    shortEffect: 'ขายรับ 35 เหรียญทอง',
-    description: 'ของรางวัลจากการพิชิตมอนสเตอร์ในป่าสวรรค์ ถ้ำปีศาจ และแดนต้องคำสาป',
-    sellGold: 35,
+    sellGold: 18,
   },
   boss_core: {
     id: 'boss_core',
     nameTh: 'แก่นวิญญาณบอส',
-    category: 'material',
+    category: 'quest',
+    shortEffect: 'กดใช้รับ +240 EXP หรือขายแลก 150 ทอง',
     rarity: 'legendary',
-    shortEffect: 'กดใช้ +240 EXP · ขาย 220 ทอง',
-    description: 'ผลึกแก่นพลังหายากจากบอสผู้พิทักษ์ ให้ค่าประสบการณ์มหาศาลหรือขายได้ราคาสูง',
-    sellGold: 220,
+    sellGold: 150,
     expValue: 240,
   },
-  set_starter: {
-    id: 'set_starter',
-    nameTh: 'ชุดเริ่มต้น (Starter Set)',
-    category: 'equipment',
-    rarity: 'common',
-    shortEffect: 'Lv.1+ · DEF +7 · สวมใส่ทั้งเซ็ต',
-    description: 'ชุดเกราะอัศวินครบชุด 8 ชิ้นสำหรับผู้เริ่มต้น สวมใส่ได้ตั้งแต่ Lv.1 ดรอปจากมอนสเตอร์ Lv.3 ขึ้นไป',
-    sellGold: ARMOR_SET_DEFS.starter.sellGold,
-    equipSlot: 'armor',
-    setTier: 'starter',
-    requiredLevel: ARMOR_SET_DEFS.starter.requiredLevel,
-  },
-  set_kings1: {
-    id: 'set_kings1',
-    nameTh: 'ชุด Set Kings I',
-    category: 'equipment',
-    rarity: 'epic',
-    shortEffect: 'Lv.20+ · HP +220 · ATK +24% · DEF +24',
-    description: 'ชุดเกราะราชันทองคำครบชุด 8 ชิ้น กำหนดเลเวล 20+ ดรอปจากมอนสเตอร์ Lv.23 ขึ้นไป',
-    sellGold: ARMOR_SET_DEFS.kings1.sellGold,
-    equipSlot: 'armor',
-    setTier: 'kings1',
-    requiredLevel: ARMOR_SET_DEFS.kings1.requiredLevel,
-  },
-  set_kings2: {
-    id: 'set_kings2',
-    nameTh: 'ชุด Set Kings II',
-    category: 'equipment',
-    rarity: 'legendary',
-    shortEffect: 'Lv.35+ · HP +560 · ATK +48% · DEF +48',
-    description: 'ชุดเกราะราชสีห์เซราฟิมสูงสุดครบชุด 8 ชิ้น กำหนดเลเวล 35+ ดรอปจากมอนสเตอร์ Lv.33 ขึ้นไป',
-    sellGold: ARMOR_SET_DEFS.kings2.sellGold,
-    equipSlot: 'armor',
-    setTier: 'kings2',
-    requiredLevel: ARMOR_SET_DEFS.kings2.requiredLevel,
-  },
-  knight_sword_set: {
-    id: 'knight_sword_set',
-    nameTh: 'ดาบโล่แห่งเอเธอร์',
-    category: 'equipment',
-    rarity: 'epic',
-    shortEffect: 'อาวุธประชิด · คอมโบ 3 จังหวะ + โล่',
-    description: 'ศาสตราประจำตัวอัศวิน ใช้ฟาดฟันประชิดตัวพร้อมโล่สายฟ้าและสกิลเทพ 4 ท่า',
-    equipSlot: 'sword',
-    pieceSlot: 'sword',
-  },
-  celestial_bow: {
-    id: 'celestial_bow',
-    nameTh: 'ธนูสวรรค์สายฟ้า',
-    category: 'equipment',
-    rarity: 'epic',
-    shortEffect: 'อาวุธระยะไกล 10m · ลูกธนูนำวิถี',
-    description: 'คันธนูศักดิ์สิทธิ์ยิงศรสายฟ้าติดตามเป้าหมาย ระยะไกล 10 เมตร พร้อมท่ากลางอากาศ',
-    equipSlot: 'bow',
-    pieceSlot: 'bow',
-  },
-  silver_plate_armor: {
-    id: 'silver_plate_armor',
-    nameTh: 'เกราะอกประจำชุด',
-    category: 'equipment',
+  crystal_seal: {
+    id: 'crystal_seal',
+    nameTh: 'ผนึกคริสตั้น',
+    category: 'material',
+    shortEffect: 'แร่สกัดจากคริสตั้น ใช้หลอมหินตีบวกที่ช่างตีเหล็ก (หน้าบ้าน)',
     rarity: 'rare',
-    shortEffect: 'สวมใส่/ถอดเกราะแสดงผล 3D ทันที',
-    description: 'เกราะอกหลักของชุดเกราะที่สวมใส่อยู่ สามารถสลับสวมใส่หรือถอดออกได้ทันที',
-    equipSlot: 'armor',
-    pieceSlot: 'armor',
+  },
+  upgrade_stone_normal: {
+    id: 'upgrade_stone_normal',
+    nameTh: 'หินตีบวกธรรมดา',
+    category: 'material',
+    shortEffect: 'ใช้ตีบวกอุปกรณ์ +1 ถึง +15 ที่ NPC ช่างตีเหล็ก',
+    rarity: 'rare',
+  },
+  upgrade_stone_high: {
+    id: 'upgrade_stone_high',
+    nameTh: 'หินสกัดระดับสูง',
+    category: 'material',
+    shortEffect: 'หินตีบวกพิเศษ: ป้องกันการลดระดับ/เสียหาย 100% หากตีพลาด',
+    rarity: 'epic',
+  },
+  upgrade_stone_super: {
+    id: 'upgrade_stone_super',
+    nameTh: 'หินซุปเปอร์',
+    category: 'material',
+    shortEffect: 'หินเทพตีบวกติด 100% ทุกระดับ (ถึง +15)',
+    rarity: 'legendary',
+  },
+  mining_gloves: {
+    id: 'mining_gloves',
+    nameTh: 'ถุงมือขุดแร่ (100 ครั้ง)',
+    category: 'material',
+    shortEffect: 'ลดเวลาขุดแร่ผนึกคริสตั้นจาก 5 วิ เหลือ 3 วิ (ใช้ครบ 100 ครั้งพังอัตโนมัติ)',
+    rarity: 'rare',
+    buyGold: 180,
+    sellGold: 45,
   },
   knight_helm: {
     id: 'knight_helm',
-    nameTh: 'หมวกเกราะประจำชุด',
+    nameTh: 'หมวกเกราะอัศวิน',
     category: 'equipment',
+    shortEffect: 'สวมใส่ป้องกันศีรษะ เพิ่ม HP & DEF ตามเซ็ตที่เลือก',
     rarity: 'rare',
-    shortEffect: 'ป้องกันศีรษะ · สอดประสานชุดเกราะ',
-    description: 'หมวกเกราะของชุดที่สวมใส่ ช่วยเสริมพลังป้องกันและสง่าราศีในสนามรบ',
-    equipSlot: 'helm',
-    pieceSlot: 'helm',
+  },
+  silver_plate_armor: {
+    id: 'silver_plate_armor',
+    nameTh: 'เสื้อเกราะอัศวิน',
+    category: 'equipment',
+    shortEffect: 'สวมใส่เกราะลำตัวหลักของอัศวิน',
+    rarity: 'epic',
   },
   knight_gauntlets: {
     id: 'knight_gauntlets',
-    nameTh: 'ปลอกแขนประจำชุด',
+    nameTh: 'ปลอกแขนและถุงมือเกราะ',
     category: 'equipment',
+    shortEffect: 'สวมใส่ป้องกันแขนและเพิ่มแรงฟัน/ง้างธนู',
     rarity: 'rare',
-    shortEffect: 'ควบคุมคมดาบ & สายธนูแม่นยำ',
-    description: 'สนับมือเหล็กของชุด ช่วยเร่งจังหวะฟาดฟันและง้างคันธนูอย่างเฉียบคม',
-    equipSlot: 'arms',
-    pieceSlot: 'arms',
   },
   knight_greaves: {
     id: 'knight_greaves',
-    nameTh: 'สนับแข้งประจำชุด',
+    nameTh: 'สนับแข้งและรองเท้าเกราะ',
     category: 'equipment',
+    shortEffect: 'สวมใส่เสริมพลังช่วงล่างและความคล่องตัว',
     rarity: 'rare',
-    shortEffect: 'รองรับแรงกระโดดโจมตี & สไลด์',
-    description: 'เกราะขาน้ำหนักเบา คล่องตัวสูงทั้งการวิ่ง สไลด์หลบ และกระโดดทิ่มฟ้า',
-    equipSlot: 'boots',
-    pieceSlot: 'boots',
-  },
-  aether_pendant: {
-    id: 'aether_pendant',
-    nameTh: 'สร้อยผลึกประจำชุด',
-    category: 'equipment',
-    rarity: 'epic',
-    shortEffect: 'ตราเชื่อมพลังปราสาทลอยฟ้า',
-    description: 'เครื่องรางอัญมณีประจำชุด ที่เชื่อมสายพลังเซราฟิมเข้ากับจิตวิญญาณอัศวิน (ปุ่ม R)',
-    equipSlot: 'neck',
-    pieceSlot: 'neck',
   },
   lion_ring: {
     id: 'lion_ring',
-    nameTh: 'แหวนตราประจำชุด',
+    nameTh: 'แหวนตราอัศวิน',
     category: 'equipment',
-    rarity: 'legendary',
-    shortEffect: 'สัญลักษณ์ผู้พิทักษ์แห่งอาณาจักร',
-    description: 'แหวนตราประจำชุดเกราะ เสริมโอกาสคริติคอลและขวัญกำลังใจในการพิชิตอสูร',
-    equipSlot: 'ring',
-    pieceSlot: 'ring',
+    shortEffect: 'เพิ่มอัตราคริติคอลและพลังโจมตี',
+    rarity: 'epic',
   },
-  ...buildGearPieceItemDefs(),
+  aether_pendant: {
+    id: 'aether_pendant',
+    nameTh: 'สร้อยเอเธอร์ศักดิ์สิทธิ์',
+    category: 'equipment',
+    shortEffect: 'เสริม HP สูงสุดและพลังป้องกันเวท',
+    rarity: 'epic',
+  },
+  knight_sword_set: {
+    id: 'knight_sword_set',
+    nameTh: 'ดาบและโล่อัศวิน',
+    category: 'equipment',
+    shortEffect: 'สลับถือดาบและโล่ (โจมตีประชิด +9% ATK)',
+    rarity: 'rare',
+  },
+  celestial_bow: {
+    id: 'celestial_bow',
+    nameTh: 'คันธนูอัศวิน',
+    category: 'equipment',
+    shortEffect: 'สลับถือธนู (ยิงไกล +5% ATK)',
+    rarity: 'rare',
+  },
+  set_lv1: {
+    id: 'set_lv1',
+    nameTh: 'เซ็ตชุดอัศวินฝึกหัด (Lv.1)',
+    category: 'equipment',
+    shortEffect: 'Lv.1+ · กดใส่ครบเซ็ต setlv1 (+60 HP, +6 DEF)',
+    rarity: 'common',
+    buyGold: 620,
+    sellGold: 120,
+    setTier: 'lv1',
+  },
+  set_lv10: {
+    id: 'set_lv10',
+    nameTh: 'เซ็ตเหล็กกล้ารุ่งอรุณ (Lv.10)',
+    category: 'equipment',
+    shortEffect: 'Lv.10+ · กดใส่ครบเซ็ต setlv10 (+150 HP, ATK x1.15)',
+    rarity: 'rare',
+    buyGold: 1950,
+    sellGold: 360,
+    setTier: 'lv10',
+  },
+  set_lv20: {
+    id: 'set_lv20',
+    nameTh: 'เซ็ตองครักษ์ราชันย์ (Lv.20)',
+    category: 'equipment',
+    shortEffect: 'Lv.20+ · กดใส่ครบเซ็ต setlv20 (+280 HP, ATK x1.26)',
+    rarity: 'rare',
+    buyGold: 4600,
+    sellGold: 850,
+    setTier: 'lv20',
+  },
+  set_lv30: {
+    id: 'set_lv30',
+    nameTh: 'เซ็ตขุนพลปีกแสง (Lv.30)',
+    category: 'equipment',
+    shortEffect: 'Lv.30+ · กดใส่ครบเซ็ต setlv30 (+440 HP, ATK x1.38)',
+    rarity: 'epic',
+    buyGold: 10500,
+    sellGold: 1850,
+    setTier: 'lv30',
+  },
+  set_lv40: {
+    id: 'set_lv40',
+    nameTh: 'เซ็ตมหาอัศวินสวรรค์ (Lv.40)',
+    category: 'equipment',
+    shortEffect: 'Lv.40+ · กดใส่ครบเซ็ต setlv40 (+660 HP, ATK x1.54)',
+    rarity: 'epic',
+    sellGold: 4200,
+    setTier: 'lv40',
+  },
+  set_lv50: {
+    id: 'set_lv50',
+    nameTh: 'เซ็ตเทพเซราฟิมนิรันดร์ (Lv.50)',
+    category: 'equipment',
+    shortEffect: 'Lv.50+ · กดใส่ครบเซ็ต setlv50 (+950 HP, ATK x1.74)',
+    rarity: 'legendary',
+    sellGold: 9500,
+    setTier: 'lv50',
+  },
+  ...GENERATED_PIECE_DEFS,
 };
 
 export interface BagGridEntry {
   slotIndex: number;
   itemId: BagItemId;
   count: number;
-  equipped?: boolean;
+  equipped: boolean;
 }
 
-/**
- * Populates the 35-slot (7x5) Backpack Grid dynamically with consumables, materials, individual gear pieces & weapons.
- */
+export const MAX_BAG_SLOTS = 200;
+
 export function buildBagGridEntries(
   inv: InventoryState,
-  weaponMode: 'sword' | 'bow',
-  armorEquipped: boolean,
-  equippedSet: ArmorSetTier = 'starter',
+  _weaponMode: WeaponMode,
+  _armorEquipped: boolean,
+  _equippedSet: ArmorSetTier = 'lv1',
   equippedGear?: EquippedGearMap,
 ): BagGridEntry[] {
-  const entries: BagGridEntry[] = [];
-  let slot = 0;
+  const list: Omit<BagGridEntry, 'slotIndex'>[] = [];
 
-  if (inv.hpPotions > 0) {
-    entries.push({ slotIndex: slot++, itemId: 'hp_potion', count: inv.hpPotions });
-  }
-  if (inv.expPotions > 0) {
-    entries.push({ slotIndex: slot++, itemId: 'exp_potion', count: inv.expPotions });
-  }
-  if (inv.divineElixirs > 0) {
-    entries.push({ slotIndex: slot++, itemId: 'divine_elixir', count: inv.divineElixirs });
-  }
-  if (inv.ancientKeys > 0) {
-    entries.push({ slotIndex: slot++, itemId: 'ancient_key', count: inv.ancientKeys });
-  }
-  if (inv.manaShards > 0) {
-    entries.push({ slotIndex: slot++, itemId: 'mana_shard', count: inv.manaShards });
-  }
-  if (inv.magicScrolls > 0) {
-    entries.push({ slotIndex: slot++, itemId: 'magic_scroll', count: inv.magicScrolls });
-  }
-  if (inv.beastTrophies > 0) {
-    entries.push({ slotIndex: slot++, itemId: 'beast_trophy', count: inv.beastTrophies });
-  }
-  if (inv.bossCores > 0) {
-    entries.push({ slotIndex: slot++, itemId: 'boss_core', count: inv.bossCores });
+  if (inv.hpPotions > 0) list.push({ itemId: 'hp_potion', count: inv.hpPotions, equipped: false });
+  if (inv.warpScrolls > 0) list.push({ itemId: 'warp_scroll', count: inv.warpScrolls, equipped: false });
+  if (inv.divineElixirs > 0) list.push({ itemId: 'divine_elixir', count: inv.divineElixirs, equipped: false });
+  if (inv.expPotions > 0) list.push({ itemId: 'exp_potion', count: inv.expPotions, equipped: false });
+  if (inv.ancientKeys > 0) list.push({ itemId: 'ancient_key', count: inv.ancientKeys, equipped: false });
+  if (inv.magicScrolls > 0) list.push({ itemId: 'magic_scroll', count: inv.magicScrolls, equipped: false });
+  if (inv.manaShards > 0) list.push({ itemId: 'mana_shard', count: inv.manaShards, equipped: false });
+  if (inv.beastTrophies > 0) list.push({ itemId: 'beast_trophy', count: inv.beastTrophies, equipped: false });
+  if (inv.bossCores > 0) list.push({ itemId: 'boss_core', count: inv.bossCores, equipped: false });
+
+  if (inv.crystalSeals > 0) list.push({ itemId: 'crystal_seal', count: inv.crystalSeals, equipped: false });
+  if (inv.upgradeStonesNormal > 0) list.push({ itemId: 'upgrade_stone_normal', count: inv.upgradeStonesNormal, equipped: false });
+  if (inv.upgradeStonesHigh > 0) list.push({ itemId: 'upgrade_stone_high', count: inv.upgradeStonesHigh, equipped: false });
+  if (inv.upgradeStonesSuper > 0) list.push({ itemId: 'upgrade_stone_super', count: inv.upgradeStonesSuper, equipped: false });
+  const totalGloves = inv.miningGloves + (inv.miningGloveDurability > 0 ? 1 : 0);
+  if (totalGloves > 0) {
+    list.push({ itemId: 'mining_gloves', count: totalGloves, equipped: inv.miningGloveDurability > 0 });
   }
 
-  // Individual dropped/owned pieces sorted highest tier first (Kings II -> Kings I -> Starter)
-  const tiers: ArmorSetTier[] = ['kings2', 'kings1', 'starter'];
-  for (const tier of tiers) {
-    const counts = inv.pieceCounts?.[tier];
-    if (!counts) continue;
-    for (const piece of GEAR_PIECE_ORDER) {
-      const cnt = counts[piece] ?? 0;
-      if (cnt <= 0) continue;
-      const isEquipped = equippedGear
-        ? equippedGear[piece] === tier &&
-          (piece === 'sword' || piece === 'bow' || piece === 'ring' || piece === 'neck' || armorEquipped)
-        : armorEquipped && equippedSet === tier;
-      entries.push({
-        slotIndex: slot++,
-        itemId: makeGearPieceItemId(tier, piece),
-        count: cnt,
-        equipped: isEquipped,
+  // Full armor set bundles owned (shows starting setlv1-v1.glb + shop/dropped sets)
+  for (const tier of [...ARMOR_SET_ORDER].reverse()) {
+    const bundleCount = inv.setCounts?.[tier] ?? 0;
+    if (bundleCount > 0) {
+      const allBodyEquipped =
+        equippedGear !== undefined &&
+        equippedGear.helm === tier &&
+        equippedGear.armor === tier &&
+        equippedGear.arms === tier &&
+        equippedGear.boots === tier;
+      list.push({
+        itemId: makeFullSetBagItemId(tier),
+        count: bundleCount,
+        equipped: allBodyEquipped,
       });
     }
   }
 
-  // Legacy full-set quick-equip buttons (for sets owned as full set)
-  if (inv.kings2Sets > 0) {
-    entries.push({
-      slotIndex: slot++,
-      itemId: 'set_kings2',
-      count: inv.kings2Sets,
-      equipped: armorEquipped && equippedSet === 'kings2',
-    });
-  }
-  if (inv.kings1Sets > 0) {
-    entries.push({
-      slotIndex: slot++,
-      itemId: 'set_kings1',
-      count: inv.kings1Sets,
-      equipped: armorEquipped && equippedSet === 'kings1',
-    });
+  // Individual gear pieces owned (highest tier first so newly dropped/bought gear appears prominently)
+  const tiersHighToLow: ArmorSetTier[] = [...ARMOR_SET_ORDER].reverse();
+  for (const tier of tiersHighToLow) {
+    const counts = inv.pieceCounts?.[tier];
+    if (!counts) continue;
+    for (const piece of GEAR_PIECE_ORDER) {
+      const cnt = counts[piece] ?? 0;
+      if (cnt > 0) {
+        const isEquipped = equippedGear ? equippedGear[piece] === tier : false;
+        list.push({
+          itemId: makeGearPieceItemId(tier, piece),
+          count: cnt,
+          equipped: isEquipped,
+        });
+      }
+    }
   }
 
-  // Active weapon swap shortcuts
-  entries.push({
-    slotIndex: slot++,
-    itemId: 'knight_sword_set',
-    count: 1,
-    equipped: weaponMode === 'sword',
-  });
-  entries.push({
-    slotIndex: slot++,
-    itemId: 'celestial_bow',
-    count: 1,
-    equipped: weaponMode === 'bow',
-  });
-
-  return entries.slice(0, 35);
+  return list.slice(0, MAX_BAG_SLOTS).map((entry, idx) => ({
+    ...entry,
+    slotIndex: idx,
+  }));
 }
 
 export interface KnightRankInfo {
@@ -487,43 +603,47 @@ export interface KnightRankInfo {
   nextGoal: string;
 }
 
-export function computeKnightRank(level: number, bossesSlain: number, monstersSlain: number): KnightRankInfo {
-  if (level >= 40 || bossesSlain >= 10) {
+export function computeKnightRank(
+  level: number,
+  bossesSlain: number,
+  monstersSlain: number,
+): KnightRankInfo {
+  if (level >= 40 || bossesSlain >= 12) {
     return {
-      title: 'ราชาอัศวินเซราฟิม',
+      title: 'Seraphic Sovereign',
       tier: 5,
-      badgeColor: '#38bdf8',
-      nextGoal: 'พิทักษ์แดนทั้ง 4 สู่ความสงบสุขนิรันดร์',
+      badgeColor: '#7dd3fc',
+      nextGoal: 'ราชาอัศวินสูงสุดแห่ง Aether Knight Realm',
     };
   }
-  if (level >= 25 || bossesSlain >= 4) {
+  if (level >= 25 || bossesSlain >= 5) {
     return {
-      title: 'จอมทัพแห่งแสง',
+      title: 'Grand Aether Knight',
       tier: 4,
       badgeColor: '#fbbf24',
-      nextGoal: 'บรรลุ Lv.40 หรือพิชิตบอส 10 ตัวเพื่อสู่ขั้นสูงสุด',
+      nextGoal: 'เลเวล 40 หรือโค่นบอส 12 ตัว เพื่อสู่ระดับ 5',
     };
   }
-  if (level >= 14 || bossesSlain >= 1) {
+  if (level >= 14 || bossesSlain >= 2 || monstersSlain >= 40) {
     return {
-      title: 'ราชองครักษ์ศักดิ์สิทธิ์',
+      title: 'Royal Paladin',
       tier: 3,
-      badgeColor: '#c084fc',
-      nextGoal: `บรรลุ Lv.25 หรือสังหารบอสครบ 4 ตัว (${bossesSlain}/4)`,
+      badgeColor: '#e2e8f0',
+      nextGoal: 'เลเวล 25 หรือโค่นบอส 5 ตัว เพื่อสู่ระดับ 4',
     };
   }
   if (level >= 5 || monstersSlain >= 10) {
     return {
-      title: 'อัศวินผู้กล้า',
+      title: 'Silver Vanguard',
       tier: 2,
-      badgeColor: '#34d399',
-      nextGoal: `บรรลุ Lv.14 หรือปราบบอสผู้พิทักษ์ (${bossesSlain}/1)`,
+      badgeColor: '#86efac',
+      nextGoal: 'เลเวล 14 หรือโค่นบอส 2 ตัว เพื่อสู่ระดับ 3',
     };
   }
   return {
-    title: 'อัศวินฝึกหัด',
+    title: 'Initiate Squire',
     tier: 1,
-    badgeColor: '#e5e7eb',
-    nextGoal: `เก็บเลเวลถึง Lv.5 หรือปราบมอนสเตอร์ 10 ตัว (${monstersSlain}/10)`,
+    badgeColor: '#d6d3d1',
+    nextGoal: 'เลเวล 5 หรือกำจัดมอนสเตอร์ 10 ตัว เพื่อเลื่อนขั้น',
   };
 }

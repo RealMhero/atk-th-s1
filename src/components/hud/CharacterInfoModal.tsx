@@ -23,12 +23,15 @@ import {
   computePlayerStats,
   type EquippedGearMap,
   GEAR_PIECE_ORDER,
+  getActiveWeaponUpgradeTier,
+  getArmorSetButterflyTier,
   getXpRequiredForLevel,
   MAX_PLAYER_LEVEL,
   MONSTER_TIER_STATS,
 } from '../../game/progression';
 import type { SkillKitId, SkillSlot } from '../../game/skills';
 import { BowIcon, KnightCrestIcon, OrnateModalFrame } from './OrnateModalFrame';
+import { MonsterPortrait3DIcon } from './StatusBars';
 
 export type CharacterInfoTab = 'overview' | 'stats' | 'exp';
 
@@ -78,9 +81,12 @@ const SKILL_KIT_DETAILS: Record<
 };
 
 const TIER_BADGE_TEXT: Record<ArmorSetTier, string> = {
-  starter: 'Lv.1+',
-  kings1: 'Lv.20+',
-  kings2: 'Lv.35+',
+  lv1: 'Lv.1+',
+  lv10: 'Lv.10+',
+  lv20: 'Lv.20+',
+  lv30: 'Lv.30+',
+  lv40: 'Lv.40+',
+  lv50: 'Lv.50+',
 };
 
 const LEVEL_MILESTONES: ReadonlyArray<{
@@ -88,14 +94,12 @@ const LEVEL_MILESTONES: ReadonlyArray<{
   title: string;
   detail: string;
 }> = [
-  { level: 1, title: 'เริ่มต้นเส้นทางอัศวิน', detail: 'ปลดล็อก Starter Set และสกิลดาบโล่/ธนูพื้นฐาน' },
-  { level: 5, title: 'ยศอัศวินผู้กล้า', detail: 'รับรองขั้นที่ 2 และล่ามอนสเตอร์ป่าได้คล่องตัว' },
-  { level: 14, title: 'ราชองครักษ์ศักดิ์สิทธิ์', detail: 'ยศขั้นที่ 3 พร้อมรับมือบอสต้นไม้ปีศาจ Lv.15' },
-  { level: 20, title: 'ปลดล็อก Set Kings I', detail: '+220 HP · ATK x1.24 · +24 DEF · +6% Crit' },
-  { level: 25, title: 'จอมทัพแห่งแสง', detail: 'ยศขั้นที่ 4 สำหรับสมรภูมิดินแดนกระดูก' },
-  { level: 35, title: 'ปลดล็อก Set Kings II', detail: '+560 HP · ATK x1.48 · +48 DEF · +12% Crit' },
-  { level: 40, title: 'ราชาอัศวินเซราฟิม', detail: 'ยศขั้นสูงสุดแห่ง Aether Knight Realm' },
-  { level: 50, title: 'ระดับสูงสุด (MAX Lv.50)', detail: 'พลังรบเต็มพิกัดพร้อมพิชิตยักษ์ปีศาจ Lv.50' },
+  { level: 1, title: 'เริ่มต้นเส้นทางอัศวิน', detail: 'ได้รับชุด Set Lv.1 ในกระเป๋า พร้อมดาบโล่และคันธนูเริ่มต้น' },
+  { level: 10, title: 'ปลดล็อกชุด Set Lv.10', detail: 'ชุดเหล็กกล้ารุ่งอรุณ +150 HP · ATK x1.15 · +15 DEF' },
+  { level: 20, title: 'ปลดล็อกชุด Set Lv.20', detail: 'ชุดองครักษ์ราชันย์ +280 HP · ATK x1.26 · +28 DEF' },
+  { level: 30, title: 'ปลดล็อกชุด Set Lv.30', detail: 'ชุดขุนพลปีกแสง +440 HP · ATK x1.38 · +42 DEF' },
+  { level: 40, title: 'ปลดล็อกชุด Set Lv.40', detail: 'ชุดมหาอัศวินสวรรค์ +660 HP · ATK x1.54 · +62 DEF' },
+  { level: 50, title: 'ปลดล็อกชุด Set Lv.50 (MAX)', detail: 'ชุดเทพเซราฟิมนิรันดร์ +950 HP · ATK x1.74 · +88 DEF' },
 ];
 
 export interface CharacterInfoModalProps {
@@ -142,7 +146,7 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
     skillKit,
     monstersSlain,
     bossesSlain,
-    manaHits,
+    manaHits: _manaHits,
     highestDamage,
     currentMapName,
     coords,
@@ -178,10 +182,10 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
         boots: 'none',
         ring: 'none',
         neck: 'none',
-        sword: 'starter',
-        bow: 'starter',
+        sword: 'lv1',
+        bow: 'lv1',
       };
-      const baseNormal = computePlayerStats(playerLevel, playerExp, false, false, weaponMode, 'starter', bareGear);
+      const baseNormal = computePlayerStats(playerLevel, playerExp, false, false, weaponMode, 'lv1', bareGear);
       const current = computePlayerStats(
         playerLevel,
         playerExp,
@@ -190,6 +194,7 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
         weaponMode,
         equippedSet,
         equippedGear,
+        inventory.gearUpgradeLevels,
       );
       const divinePreview = computePlayerStats(
         playerLevel,
@@ -199,6 +204,7 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
         weaponMode,
         equippedSet,
         equippedGear,
+        inventory.gearUpgradeLevels,
       );
       const nextLv = isMaxLevel
         ? current
@@ -210,6 +216,7 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
             weaponMode,
             equippedSet,
             equippedGear,
+            inventory.gearUpgradeLevels,
           );
 
       return {
@@ -222,7 +229,7 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
         bonusDef: Math.max(0, current.def - baseNormal.def),
         bonusCritPct: Math.max(0, (current.critChance - baseNormal.critChance) * 100),
       };
-    }, [playerLevel, playerExp, armorEquipped, isDivine, weaponMode, equippedSet, equippedGear, isMaxLevel]);
+    }, [playerLevel, playerExp, armorEquipped, isDivine, weaponMode, equippedSet, equippedGear, inventory.gearUpgradeLevels, isMaxLevel]);
 
     const expBreakdown = useMemo(() => {
       const safeToNext = Math.max(1, playerExpToNext);
@@ -261,6 +268,8 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
       () => GEAR_PIECE_ORDER.filter((slot) => equippedGear[slot] !== 'none').length,
       [equippedGear],
     );
+    const weaponAuraTier = getActiveWeaponUpgradeTier(weaponMode, equippedGear, inventory.gearUpgradeLevels);
+    const butterflyTier = getArmorSetButterflyTier(armorEquipped, equippedGear, inventory.gearUpgradeLevels);
 
     const hpPct = playerMaxHp > 0 ? Math.min(100, Math.max(0, (playerHp / playerMaxHp) * 100)) : 0;
 
@@ -451,6 +460,7 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                       {GEAR_PIECE_ORDER.map((slot) => {
                         const tier = equippedGear[slot];
                         const isEquipped = tier !== 'none';
+                        const upgLv = isEquipped ? (inventory.gearUpgradeLevels?.[tier]?.[slot] ?? 0) : 0;
                         return (
                           <div
                             key={slot}
@@ -460,7 +470,7 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                                 : 'border-stone-700/60 bg-stone-950/60 opacity-75'
                             }`}
                           >
-                            <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded border border-amber-500/30 bg-stone-950">
+                            <div className="relative flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded border border-amber-500/30 bg-stone-950">
                               {isEquipped ? (
                                 <img
                                   src={getSetPieceIconPath(tier, slot)}
@@ -471,10 +481,15 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                               ) : (
                                 <span className="text-[9px] font-bold text-stone-500">ว่าง</span>
                               )}
+                              {upgLv > 0 && (
+                                <span className="absolute right-0 top-0 rounded-bl bg-amber-400 px-0.5 text-[8px] font-black text-stone-950">
+                                  +{upgLv}
+                                </span>
+                              )}
                             </div>
                             <div className="min-w-0">
                               <div className="truncate text-[10px] font-extrabold text-amber-200">
-                                {PIECE_SLOT_LABEL_TH[slot]}
+                                {PIECE_SLOT_LABEL_TH[slot]} {upgLv > 0 ? `+${upgLv}` : ''}
                               </div>
                               <div className="truncate text-[10px] text-amber-100/80">
                                 {isEquipped ? SET_PIECE_NAMES_TH[tier][slot] : 'ไม่ได้สวมใส่'}
@@ -488,6 +503,36 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                           </div>
                         );
                       })}
+                    </div>
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded border border-sky-400/20 bg-stone-900/60 px-2.5 py-1.5 text-[10.5px]">
+                      <span className="text-sky-200">
+                        ออร่าอาวุธ:{' '}
+                        <strong>
+                          {weaponAuraTier >= 15
+                            ? '+15 สายฟ้าเทพไหลเวียน'
+                            : weaponAuraTier >= 13
+                              ? '+13 สายฟ้าธรรมชาติหมุนรอบมือ'
+                              : weaponAuraTier >= 8
+                                ? '+8 แสงสีขาวเข้มข้น'
+                                : weaponAuraTier >= 6
+                                  ? '+6 แสงสีขาววูบวาบ'
+                                  : 'ยังไม่มีออร่า (ตีบวก +6 ขึ้นไป)'}
+                        </strong>
+                      </span>
+                      <span className="text-amber-200">
+                        ผีเสื้อชุดเกราะ:{' '}
+                        <strong>
+                          {butterflyTier >= 15
+                            ? '+15 ผีเสื้อใหญ่ ออร่าขาวผสมส้ม'
+                            : butterflyTier >= 13
+                              ? '+13 ผีเสื้อแสงสีส้ม'
+                              : butterflyTier >= 8
+                                ? '+8 ผีเสื้อกลาง แสงกระพริบขาว'
+                                : butterflyTier >= 6
+                                  ? '+6 ผีเสื้อเล็กบนไหล่'
+                                  : 'ใส่เกราะครบ 4 ชิ้น +6 ขึ้นไป'}
+                        </strong>
+                      </span>
                     </div>
                   </div>
 
@@ -506,9 +551,9 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                       </div>
                     </div>
                     <div className="rounded-lg border border-amber-500/25 bg-stone-950/75 px-2.5 py-2 text-center">
-                      <div className="text-[10px] font-bold text-amber-200/75">คริสตัลมานาที่ทำลาย</div>
+                      <div className="text-[10px] font-bold text-amber-200/75">เหรียญทองในกระเป๋า</div>
                       <div className="font-display mt-0.5 text-base font-extrabold text-sky-300 tabular-nums">
-                        {manaHits.toLocaleString()}
+                        {inventory.gold.toLocaleString()}
                       </div>
                     </div>
                     <div className="rounded-lg border border-amber-500/25 bg-stone-950/75 px-2.5 py-2 text-center">
@@ -774,30 +819,53 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
 
                   {/* Monster EXP Reference */}
                   <div className="rounded-lg border border-amber-500/25 bg-stone-950/75 p-2.5">
-                    <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
-                      <span className="font-extrabold text-amber-200">ตาราง EXP จากมอนสเตอร์และบอส</span>
+                    <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="font-extrabold text-amber-200">
+                        ตาราง EXP จากมอนสเตอร์และบอส
+                        <span className="ml-1.5 text-[10px] font-medium text-amber-300/75">
+                          (เลเวลสูงกว่ามอนสเตอร์เกิน 10 ได้ 1 EXP)
+                        </span>
+                      </span>
                       <span className="text-[10px] text-amber-200/75">
                         ขวด EXP: {inventory.expPotions} ขวด (+180) · ผลึกเวท: {inventory.manaShards} ชิ้น (+60)
                       </span>
                     </div>
                     <div className="grid gap-1 sm:grid-cols-2">
                       {sortedMonsters.map((m) => {
+                        const isLevelGapPenalty = playerLevel - m.level > 10;
+                        const actualXp = isLevelGapPenalty ? 1 : m.xpReward;
                         const killsNeeded = isMaxLevel
                           ? 0
-                          : Math.max(1, Math.ceil(expBreakdown.remaining / Math.max(1, m.xpReward)));
+                          : Math.max(1, Math.ceil(expBreakdown.remaining / Math.max(1, actualXp)));
                         return (
                           <div
                             key={m.kind}
                             className="flex items-center justify-between gap-2 rounded border border-amber-500/15 bg-stone-900/65 px-2 py-1 text-[10px] tabular-nums"
                           >
-                            <span className="truncate font-bold text-amber-100">
-                              Lv.{m.level} {m.name}
-                              {m.isBoss ? ' (บอส)' : ''}
-                            </span>
-                            <span className="shrink-0 font-extrabold text-sky-300">
-                              +{m.xpReward.toLocaleString()} EXP
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <div className="flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded border border-amber-400/35 bg-stone-950/90">
+                                <MonsterPortrait3DIcon
+                                  kind={m.kind}
+                                  name={m.name}
+                                  isBoss={m.isBoss}
+                                  className="h-full w-full"
+                                />
+                              </div>
+                              <span className="truncate font-bold text-amber-100">
+                                Lv.{m.level} {m.name}
+                                {m.isBoss ? ' (บอส)' : ''}
+                              </span>
+                            </div>
+                            <span
+                              className={`shrink-0 font-extrabold ${
+                                isLevelGapPenalty ? 'text-amber-300/80' : 'text-sky-300'
+                              }`}
+                            >
+                              +{actualXp.toLocaleString()} EXP
                               {!isMaxLevel && (
-                                <span className="ml-1 font-normal text-amber-200/70">({killsNeeded} ตัว)</span>
+                                <span className="ml-1 font-normal text-amber-200/70">
+                                  ({killsNeeded} ตัว)
+                                </span>
                               )}
                             </span>
                           </div>

@@ -6,11 +6,13 @@ import {
   buildLightningRibbon,
   createAuraVeilShaderMaterial,
   createBladeAuraShaderMaterial,
+  createButterflyAuraShaderMaterial,
   createGripLightningRingMaterial,
   createHeaterShieldShape,
   createSlashShaderMaterial,
   createThrustConeShaderMaterial,
   createTransformBeamShaderMaterial,
+  createWhiteWeaponGlowShaderMaterial,
 } from './geometry';
 import type {
   CharacterBuildResult,
@@ -25,10 +27,16 @@ export function buildCharacterRig(
   const disposables: Array<{ dispose: () => void }> = [];
   const baseSwordMeshes: THREE.Object3D[] = [];
   const seraphicSwordMeshes: THREE.Object3D[] = [];
+  const seraphicProceduralSwordMeshes: THREE.Object3D[] = [];
   const baseBowMeshes: THREE.Object3D[] = [];
   const seraphicBowMeshes: THREE.Object3D[] = [];
+  const seraphicProceduralBowMeshes: THREE.Object3D[] = [];
   const lightningRibbons: LightningRibbonSlot[] = [];
   const circleLightningRibbons: CircleLightningSlot[] = [];
+  const handLightningRightSlots: CircleLightningSlot[] = [];
+  const handLightningLeftSlots: CircleLightningSlot[] = [];
+  const baseSwordLightningSlots: LightningRibbonSlot[] = [];
+  const baseBowLightningSlots: CircleLightningSlot[] = [];
 
   const featherWindUniforms = {
     uTime: { value: 0 },
@@ -151,7 +159,7 @@ export function buildCharacterRig(
   // SKELETAL TRANSFORM HIERARCHY (Drives GLB SkinnedMeshes + Weapon Sockets)
   // =========================================================================
   const pelvis = new THREE.Group();
-  pelvis.position.set(0, 0.95, 0);
+  pelvis.position.set(0, 0.94, 0);
   group.add(pelvis);
 
   const leftTasset = new THREE.Group();
@@ -190,15 +198,15 @@ export function buildCharacterRig(
 
   const buildArmSocket = (side: -1 | 1) => {
     const shoulder = new THREE.Group();
-    shoulder.position.set(side * 0.232, 0.238, 0);
+    shoulder.position.set(side * 0.240, 0.180, -0.010);
     chest.add(shoulder);
 
     const elbow = new THREE.Group();
-    elbow.position.set(0, -0.275, 0);
+    elbow.position.set(0, -0.265, 0);
     shoulder.add(elbow);
 
     const wrist = new THREE.Group();
-    wrist.position.set(0, -0.255, 0);
+    wrist.position.set(0, -0.350, 0.025);
     elbow.add(wrist);
 
     const fingers = new THREE.Group();
@@ -206,7 +214,7 @@ export function buildCharacterRig(
     wrist.add(fingers);
 
     const thumb = new THREE.Group();
-    thumb.position.set(side * -0.012, -0.032, 0.038);
+    thumb.position.set(side * -0.012, -0.048, 0.032);
     wrist.add(thumb);
 
     return { shoulder, elbow, wrist, fingers, thumb };
@@ -217,15 +225,15 @@ export function buildCharacterRig(
 
   const buildLegSocket = (side: -1 | 1) => {
     const hip = new THREE.Group();
-    hip.position.set(side * 0.104, -0.04, 0);
+    hip.position.set(side * 0.104, -0.02, 0);
     pelvis.add(hip);
 
     const knee = new THREE.Group();
-    knee.position.set(0, -0.42, 0);
+    knee.position.set(0, -0.46, 0);
     hip.add(knee);
 
     const ankle = new THREE.Group();
-    ankle.position.set(0, -0.405, 0);
+    ankle.position.set(0, -0.40, 0);
     knee.add(ankle);
 
     return { hip, knee, ankle };
@@ -257,7 +265,7 @@ export function buildCharacterRig(
   // WEAPONS: BROADSWORD & HEATER SHIELD
   // =========================================================================
   const swordGroup = new THREE.Group();
-  swordGroup.position.set(-0.006, -0.058, 0.012);
+  swordGroup.position.set(-0.002, -0.014, 0.020);
   swordGroup.rotation.set(Math.PI * 0.46, 0, 0);
   rightArm.wrist.add(swordGroup);
 
@@ -320,7 +328,7 @@ export function buildCharacterRig(
   group.add(slashLight);
 
   const shieldGroup = new THREE.Group();
-  shieldGroup.position.set(-0.088, -0.175, 0.028);
+  shieldGroup.position.set(-0.072, -0.175, 0.018);
   shieldGroup.rotation.set(0.12, -Math.PI * 0.48, 0.08);
   leftArm.elbow.add(shieldGroup);
 
@@ -395,7 +403,7 @@ export function buildCharacterRig(
   // KNIGHTLY RECURVE BOW + STRING + NOCKED ARROW + QUIVER
   // =========================================================================
   const bowGroup = new THREE.Group();
-  bowGroup.position.set(0.0, -0.052, 0.024);
+  bowGroup.position.set(0.002, -0.014, 0.020);
   bowGroup.rotation.set(Math.PI * 0.5, 0, 0);
   leftArm.wrist.add(bowGroup);
 
@@ -477,7 +485,7 @@ export function buildCharacterRig(
   bowGroup.add(nockedArrow);
 
   const quiverGroup = new THREE.Group();
-  quiverGroup.position.set(-0.115, 0.17, -0.205);
+  quiverGroup.position.set(-0.115, 0.145, -0.195);
   quiverGroup.rotation.set(0.18, 0, -0.36);
   chest.add(quiverGroup);
 
@@ -521,38 +529,42 @@ export function buildCharacterRig(
 
   const buildSeraphLightningSword = (phaseShift: number): THREE.Group => {
     const grp = new THREE.Group();
+    const asSeraphProcSword = <T extends THREE.Object3D>(obj: T): T => {
+      seraphicProceduralSwordMeshes.push(obj);
+      return obj;
+    };
 
-    const ssGrip = new THREE.Mesh(seraphSwordGripGeo, seraphStrapMat);
-    const ssPommel = new THREE.Mesh(seraphSwordPomGeo, seraphGoldMat);
+    const ssGrip = asSeraphProcSword(new THREE.Mesh(seraphSwordGripGeo, seraphStrapMat));
+    const ssPommel = asSeraphProcSword(new THREE.Mesh(seraphSwordPomGeo, seraphGoldMat));
     ssPommel.position.y = -0.125;
-    const ssPomGem = new THREE.Mesh(seraphSwordPomGemGeo, seraphGemMat);
+    const ssPomGem = asSeraphProcSword(new THREE.Mesh(seraphSwordPomGemGeo, seraphGemMat));
     ssPomGem.position.set(0, -0.125, 0.018);
 
-    const ssGuardCore = new THREE.Mesh(seraphSwordGuardCoreGeo, seraphGoldMat);
+    const ssGuardCore = asSeraphProcSword(new THREE.Mesh(seraphSwordGuardCoreGeo, seraphGoldMat));
     ssGuardCore.scale.set(0.95, 0.9, 1.35);
     ssGuardCore.position.y = 0.115;
     for (const gx of [-0.022, 0.022]) {
-      const ssGuardGem = new THREE.Mesh(seraphSwordGuardGemGeo, seraphGemMat);
+      const ssGuardGem = asSeraphProcSword(new THREE.Mesh(seraphSwordGuardGemGeo, seraphGemMat));
       ssGuardGem.position.set(gx, 0.115, 0);
       grp.add(ssGuardGem);
     }
 
     for (const qz of [-1, 1]) {
-      const wingGuard = new THREE.Mesh(seraphSwordWingGeo, seraphGoldMat);
+      const wingGuard = asSeraphProcSword(new THREE.Mesh(seraphSwordWingGeo, seraphGoldMat));
       wingGuard.position.set(0, 0.132, qz * 0.088);
       wingGuard.rotation.x = qz * -0.34;
-      const wingTip = new THREE.Mesh(seraphSwordTipWingGeo, seraphGoldMat);
+      const wingTip = asSeraphProcSword(new THREE.Mesh(seraphSwordTipWingGeo, seraphGoldMat));
       wingTip.position.set(0, 0.165, qz * 0.162);
       wingTip.rotation.x = qz * 0.72;
       grp.add(wingGuard, wingTip);
     }
 
-    const ssBlade = new THREE.Mesh(seraphSwordBladeGeo, seraphSilverMat);
+    const ssBlade = asSeraphProcSword(new THREE.Mesh(seraphSwordBladeGeo, seraphSilverMat));
     ssBlade.position.y = 0.515;
     ssBlade.castShadow = true;
-    const ssGoldRune = new THREE.Mesh(seraphSwordRuneGeo, seraphGoldMat);
+    const ssGoldRune = asSeraphProcSword(new THREE.Mesh(seraphSwordRuneGeo, seraphGoldMat));
     ssGoldRune.position.y = 0.455;
-    const ssTip = new THREE.Mesh(seraphSwordPointGeo, seraphSilverMat);
+    const ssTip = asSeraphProcSword(new THREE.Mesh(seraphSwordPointGeo, seraphSilverMat));
     ssTip.scale.set(0.32, 1, 1.0);
     ssTip.position.y = 0.99;
     ssTip.castShadow = true;
@@ -593,7 +605,7 @@ export function buildCharacterRig(
   seraphicSwordMeshes.push(sSwordGroup);
 
   const leftSwordGroup = new THREE.Group();
-  leftSwordGroup.position.set(0.006, -0.058, 0.012);
+  leftSwordGroup.position.set(0.002, -0.014, 0.020);
   leftSwordGroup.rotation.set(Math.PI * 0.46, 0, 0);
   leftArm.wrist.add(leftSwordGroup);
   const leftSeraphSword = buildSeraphLightningSword(1.75);
@@ -603,6 +615,10 @@ export function buildCharacterRig(
   const seraphBowGroup = new THREE.Group();
   bowGroup.add(seraphBowGroup);
   seraphicBowMeshes.push(seraphBowGroup);
+  const asSeraphProcBow = <T extends THREE.Object3D>(obj: T): T => {
+    seraphicProceduralBowMeshes.push(obj);
+    return obj;
+  };
 
   const divineBowCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, -0.86, -0.24),
@@ -617,53 +633,63 @@ export function buildCharacterRig(
     new THREE.Vector3(0, 0.78, -0.34),
     new THREE.Vector3(0, 0.86, -0.24),
   ]);
-  const divineStave = new THREE.Mesh(
-    trackGeo(new THREE.TubeGeometry(divineBowCurve, 48, 0.021, 12, false)),
-    seraphGoldMat,
+  const divineStave = asSeraphProcBow(
+    new THREE.Mesh(
+      trackGeo(new THREE.TubeGeometry(divineBowCurve, 48, 0.021, 12, false)),
+      seraphGoldMat,
+    ),
   );
   divineStave.castShadow = true;
   seraphBowGroup.add(divineStave);
 
-  const divineGrip = new THREE.Mesh(
-    trackGeo(new THREE.CylinderGeometry(0.027, 0.027, 0.20, 14)),
-    seraphSilverMat,
+  const divineGrip = asSeraphProcBow(
+    new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.027, 0.027, 0.20, 14)),
+      seraphSilverMat,
+    ),
   );
   seraphBowGroup.add(divineGrip);
 
   for (const gy of [-0.095, 0.095]) {
-    const gripCollar = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.032, 0.032, 0.022, 14)),
-      seraphGoldMat,
+    const gripCollar = asSeraphProcBow(
+      new THREE.Mesh(
+        trackGeo(new THREE.CylinderGeometry(0.032, 0.032, 0.022, 14)),
+        seraphGoldMat,
+      ),
     );
     gripCollar.position.y = gy;
     seraphBowGroup.add(gripCollar);
   }
 
-  const bowGuardArch = new THREE.Mesh(
-    trackGeo(new THREE.TorusGeometry(0.145, 0.014, 10, 24, Math.PI * 1.08)),
-    seraphGoldMat,
+  const bowGuardArch = asSeraphProcBow(
+    new THREE.Mesh(
+      trackGeo(new THREE.TorusGeometry(0.145, 0.014, 10, 24, Math.PI * 1.08)),
+      seraphGoldMat,
+    ),
   );
   bowGuardArch.rotation.y = Math.PI * 0.5;
   bowGuardArch.rotation.x = Math.PI * 0.5 - Math.PI * 0.54;
   bowGuardArch.position.set(0, 0, 0.025);
   seraphBowGroup.add(bowGuardArch);
 
-  const bowGuardPlate = new THREE.Mesh(
-    trackGeo(new THREE.TorusGeometry(0.128, 0.011, 8, 22, Math.PI * 0.96)),
-    seraphSilverMat,
+  const bowGuardPlate = asSeraphProcBow(
+    new THREE.Mesh(
+      trackGeo(new THREE.TorusGeometry(0.128, 0.011, 8, 22, Math.PI * 0.96)),
+      seraphSilverMat,
+    ),
   );
   bowGuardPlate.rotation.y = Math.PI * 0.5;
   bowGuardPlate.rotation.x = Math.PI * 0.5 - Math.PI * 0.48;
   bowGuardPlate.position.set(0, 0, 0.02);
   seraphBowGroup.add(bowGuardPlate);
 
-  const bowCenterGem = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.028, 0)), seraphGemMat);
+  const bowCenterGem = asSeraphProcBow(new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.028, 0)), seraphGemMat));
   bowCenterGem.scale.set(0.75, 1.35, 0.85);
   bowCenterGem.position.set(0, 0, 0.168);
   seraphBowGroup.add(bowCenterGem);
 
   for (const sideX of [-0.03, 0.03]) {
-    const sideGripGem = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.016, 0)), seraphGemMat);
+    const sideGripGem = asSeraphProcBow(new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.016, 0)), seraphGemMat));
     sideGripGem.scale.set(0.55, 1.15, 0.95);
     sideGripGem.position.set(sideX, 0, 0.02);
     seraphBowGroup.add(sideGripGem);
@@ -691,34 +717,34 @@ export function buildCharacterRig(
 
   const dFeatherGeo = trackGeo(new THREE.BoxGeometry(0.012, 0.22, 0.042));
   for (const dir of [-1, 1]) {
-    const wingBlade = new THREE.Mesh(divineWingBladeGeo, seraphSilverMat);
+    const wingBlade = asSeraphProcBow(new THREE.Mesh(divineWingBladeGeo, seraphSilverMat));
     wingBlade.position.set(0, dir * 0.12, 0.032);
     wingBlade.scale.set(1, dir, 1);
     wingBlade.rotation.x = dir * 0.34;
     wingBlade.castShadow = true;
     seraphBowGroup.add(wingBlade);
 
-    const crownRing = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.036, 0.008, 8, 16)), seraphGoldMat);
+    const crownRing = asSeraphProcBow(new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.036, 0.008, 8, 16)), seraphGoldMat));
     crownRing.rotation.y = Math.PI * 0.5;
     crownRing.position.set(0, dir * 0.26, 0.042);
     seraphBowGroup.add(crownRing);
 
-    const midJewel = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.022, 0)), seraphGemMat);
+    const midJewel = asSeraphProcBow(new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.022, 0)), seraphGemMat));
     midJewel.scale.set(0.65, 1.25, 0.85);
     midJewel.position.set(0, dir * 0.26, 0.052);
     seraphBowGroup.add(midJewel);
 
-    const tipHornGem = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.02, 0)), seraphGemMat);
+    const tipHornGem = asSeraphProcBow(new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.02, 0)), seraphGemMat));
     tipHornGem.position.set(0, dir * 0.72, -0.295);
     seraphBowGroup.add(tipHornGem);
 
-    const nockRing = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.026, 0.006, 6, 14)), seraphGoldMat);
+    const nockRing = asSeraphProcBow(new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.026, 0.006, 6, 14)), seraphGoldMat));
     nockRing.rotation.y = Math.PI * 0.5;
     nockRing.position.set(0, dir * 0.66, -0.25);
     seraphBowGroup.add(nockRing);
 
     for (let f = 0; f < 4; f++) {
-      const featherMesh = new THREE.Mesh(dFeatherGeo, f % 2 === 0 ? seraphGoldMat : seraphSilverMat);
+      const featherMesh = asSeraphProcBow(new THREE.Mesh(dFeatherGeo, f % 2 === 0 ? seraphGoldMat : seraphSilverMat));
       const fy = dir * (0.24 + f * 0.13);
       const fz = 0.015 - f * 0.068;
       featherMesh.position.set(0, fy, fz);
@@ -874,10 +900,206 @@ export function buildCharacterRig(
   auraParticles.frustumCulled = false;
   auraGroup.add(auraParticles);
 
-  const auraLight = new THREE.PointLight(0xfff5e4, 0, 7.5, 2);
-  auraLight.castShadow = false;
-  auraLight.position.set(0, 1.45, 0.25);
-  auraGroup.add(auraLight);
+  // =========================================================================
+  // WEAPON UPGRADE GLOW / HAND LIGHTNING (+6/+8/+13/+15) & SHOULDER BUTTERFLY
+  // =========================================================================
+  const upgradeSwordAuraGroup = new THREE.Group();
+  upgradeSwordAuraGroup.visible = false;
+  swordGroup.add(upgradeSwordAuraGroup);
+  const upgradeSwordAuraMat = createWhiteWeaponGlowShaderMaterial();
+  disposables.push(upgradeSwordAuraMat);
+  const upSwordAuraPlaneGeo = trackGeo(new THREE.PlaneGeometry(0.14, 0.86, 1, 8));
+  const upSwordP1 = new THREE.Mesh(upSwordAuraPlaneGeo, upgradeSwordAuraMat);
+  upSwordP1.position.y = 0.51;
+  const upSwordP2 = new THREE.Mesh(upSwordAuraPlaneGeo, upgradeSwordAuraMat);
+  upSwordP2.position.y = 0.51;
+  upSwordP2.rotation.y = Math.PI * 0.5;
+  upgradeSwordAuraGroup.add(upSwordP1, upSwordP2);
+
+  const upgradeBowAuraGroup = new THREE.Group();
+  upgradeBowAuraGroup.visible = false;
+  bowGroup.add(upgradeBowAuraGroup);
+  const upgradeBowAuraMat = createWhiteWeaponGlowShaderMaterial();
+  disposables.push(upgradeBowAuraMat);
+  const upBowAuraGeo = trackGeo(new THREE.PlaneGeometry(0.12, 1.18, 1, 8));
+  const upBowP1 = new THREE.Mesh(upBowAuraGeo, upgradeBowAuraMat);
+  upBowP1.position.set(0, 0, -0.05);
+  const upBowP2 = new THREE.Mesh(upBowAuraGeo, upgradeBowAuraMat);
+  upBowP2.position.set(0, 0, -0.05);
+  upBowP2.rotation.y = Math.PI * 0.5;
+  upgradeBowAuraGroup.add(upBowP1, upBowP2);
+
+  // +13 Small natural lightning rotating around active hand
+  const handLightningRightGroup = new THREE.Group();
+  handLightningRightGroup.position.set(0, -0.082, 0.012);
+  handLightningRightGroup.visible = false;
+  rightArm.wrist.add(handLightningRightGroup);
+
+  const handLightningLeftGroup = new THREE.Group();
+  handLightningLeftGroup.position.set(0, -0.082, 0.012);
+  handLightningLeftGroup.visible = false;
+  leftArm.wrist.add(handLightningLeftGroup);
+
+  const handRingCfg = [
+    { color: 0xffffff, width: 0.0085, phase: 0.4, speed: 6.8, radius: 0.115, isWhite: true, rx: 0.85, ry: 0.35 },
+    { color: 0x7dd3fc, width: 0.010, phase: 2.9, speed: -5.9, radius: 0.132, isWhite: false, rx: -0.65, ry: 1.05 },
+  ];
+  for (const hcfg of handRingCfg) {
+    const rSlot = buildCircleLightningRibbon(36, hcfg.color, hcfg.width, hcfg.phase, hcfg.speed, hcfg.radius, hcfg.isWhite);
+    rSlot.slot.mesh.rotation.set(hcfg.rx, hcfg.ry, 0);
+    disposables.push(rSlot.slot.geo, rSlot.mat);
+    handLightningRightSlots.push(rSlot.slot);
+    handLightningRightGroup.add(rSlot.slot.mesh);
+
+    const lSlot = buildCircleLightningRibbon(36, hcfg.color, hcfg.width, hcfg.phase + 1.2, hcfg.speed, hcfg.radius, hcfg.isWhite);
+    lSlot.slot.mesh.rotation.set(hcfg.rx, hcfg.ry, 0);
+    disposables.push(lSlot.slot.geo, lSlot.mat);
+    handLightningLeftSlots.push(lSlot.slot);
+    handLightningLeftGroup.add(lSlot.slot.mesh);
+  }
+
+  // +15 Flowing lightning ribbons matching transformed weapons on base weapons
+  const baseSwordLightningGroup = new THREE.Group();
+  baseSwordLightningGroup.visible = false;
+  swordGroup.add(baseSwordLightningGroup);
+  const baseSwordAuraPlane = new THREE.Mesh(seraphBladeAuraPlaneGeo, bladeAuraMat);
+  baseSwordAuraPlane.position.y = 0.54;
+  baseSwordAuraPlane.rotation.y = Math.PI * 0.5;
+  const baseSwordAuraPlane2 = new THREE.Mesh(seraphBladeAuraPlaneGeo, bladeAuraMat);
+  baseSwordAuraPlane2.position.y = 0.54;
+  baseSwordLightningGroup.add(baseSwordAuraPlane, baseSwordAuraPlane2);
+
+  for (const cfg of [
+    { color: 0xffffff, width: 0.013, phase: 0.3, speed: 4.8, radius: 0.044, isWhite: true },
+    { color: 0x38bdf8, width: 0.018, phase: 2.4, speed: -5.4, radius: 0.056, isWhite: false },
+    { color: 0x7dd3fc, width: 0.015, phase: 4.5, speed: 6.2, radius: 0.050, isWhite: false },
+  ]) {
+    const { slot, mat } = buildLightningRibbon(24, cfg.color, cfg.width, cfg.phase, cfg.speed, cfg.radius, cfg.isWhite);
+    disposables.push(slot.geo, mat);
+    baseSwordLightningSlots.push(slot);
+    baseSwordLightningGroup.add(slot.mesh);
+  }
+
+  const baseBowLightningGroup = new THREE.Group();
+  baseBowLightningGroup.visible = false;
+  bowGroup.add(baseBowLightningGroup);
+  const baseBowRingMat = createGripLightningRingMaterial();
+  disposables.push(baseBowRingMat);
+  const baseBowRingMesh = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(0.60, 0.60)), baseBowRingMat);
+  baseBowRingMesh.position.set(0, 0, 0.014);
+  baseBowRingMesh.frustumCulled = false;
+  baseBowLightningGroup.add(baseBowRingMesh);
+  for (const gcfg of gripCircleConfigs) {
+    const { slot, mat } = buildCircleLightningRibbon(40, gcfg.color, gcfg.width, gcfg.phase + 0.7, gcfg.speed, gcfg.radius * 0.9, gcfg.isWhite);
+    slot.mesh.rotation.set(gcfg.rotX, gcfg.rotY, 0);
+    disposables.push(slot.geo, mat);
+    baseBowLightningSlots.push(slot);
+    baseBowLightningGroup.add(slot.mesh);
+  }
+
+  // Armor Set Shoulder Butterfly Companion (+6 / +8 / +13 / +15)
+  const butterflyRoot = new THREE.Group();
+  butterflyRoot.position.set(0.275, 0.365, -0.015);
+  butterflyRoot.visible = false;
+  chest.add(butterflyRoot);
+
+  const butterflyMotion = new THREE.Group();
+  butterflyRoot.add(butterflyMotion);
+
+  const bfBodyMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    emissive: 0x94a3b8,
+    emissiveIntensity: 0.35,
+    roughness: 0.35,
+    metalness: 0.45,
+  });
+  const bfWingMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    emissive: 0xe0f2fe,
+    emissiveIntensity: 0.72,
+    roughness: 0.25,
+    metalness: 0.15,
+    transparent: true,
+    opacity: 0.92,
+    side: THREE.DoubleSide,
+  });
+  const bfWingAccentMat = new THREE.MeshStandardMaterial({
+    color: 0xfef3c7,
+    emissive: 0xfb923c,
+    emissiveIntensity: 0.45,
+    roughness: 0.28,
+    side: THREE.DoubleSide,
+  });
+  disposables.push(bfBodyMat, bfWingMat, bfWingAccentMat);
+
+  const bfThorax = new THREE.Mesh(trackGeo(new THREE.CapsuleGeometry(0.009, 0.048, 4, 8)), bfBodyMat);
+  bfThorax.rotation.x = Math.PI * 0.42;
+  butterflyMotion.add(bfThorax);
+
+  const bfWingShape = new THREE.Shape();
+  bfWingShape.moveTo(0, 0);
+  bfWingShape.bezierCurveTo(0.03, 0.055, 0.088, 0.068, 0.092, 0.025);
+  bfWingShape.bezierCurveTo(0.095, -0.01, 0.062, -0.024, 0.036, -0.022);
+  bfWingShape.bezierCurveTo(0.065, -0.035, 0.064, -0.072, 0.024, -0.068);
+  bfWingShape.bezierCurveTo(0.005, -0.065, 0, -0.035, 0, 0);
+  const bfWingGeo = trackGeo(new THREE.ShapeGeometry(bfWingShape, 12));
+
+  const bfInnerWingShape = new THREE.Shape();
+  bfInnerWingShape.moveTo(0.012, 0.002);
+  bfInnerWingShape.bezierCurveTo(0.035, 0.036, 0.068, 0.038, 0.068, 0.015);
+  bfInnerWingShape.bezierCurveTo(0.066, -0.005, 0.038, -0.012, 0.012, 0.002);
+  const bfInnerWingGeo = trackGeo(new THREE.ShapeGeometry(bfInnerWingShape, 8));
+
+  const butterflyLeftWing = new THREE.Group();
+  butterflyLeftWing.position.set(-0.007, 0.006, 0);
+  const bfLwMain = new THREE.Mesh(bfWingGeo, bfWingMat);
+  bfLwMain.scale.x = -1;
+  bfLwMain.rotation.x = -Math.PI * 0.36;
+  const bfLwAccent = new THREE.Mesh(bfInnerWingGeo, bfWingAccentMat);
+  bfLwAccent.scale.x = -1;
+  bfLwAccent.rotation.x = -Math.PI * 0.36;
+  bfLwAccent.position.z = 0.002;
+  butterflyLeftWing.add(bfLwMain, bfLwAccent);
+  butterflyMotion.add(butterflyLeftWing);
+
+  const butterflyRightWing = new THREE.Group();
+  butterflyRightWing.position.set(0.007, 0.006, 0);
+  const bfRwMain = new THREE.Mesh(bfWingGeo, bfWingMat);
+  bfRwMain.rotation.x = -Math.PI * 0.36;
+  const bfRwAccent = new THREE.Mesh(bfInnerWingGeo, bfWingAccentMat);
+  bfRwAccent.rotation.x = -Math.PI * 0.36;
+  bfRwAccent.position.z = 0.002;
+  butterflyRightWing.add(bfRwMain, bfRwAccent);
+  butterflyMotion.add(butterflyRightWing);
+
+  const bfWhiteAuraMat = createButterflyAuraShaderMaterial(0xffffff);
+  const bfOrangeAuraMat = createButterflyAuraShaderMaterial(0xff7a18);
+  disposables.push(bfWhiteAuraMat, bfOrangeAuraMat);
+  const bfAuraGeo = trackGeo(new THREE.PlaneGeometry(0.28, 0.28));
+  const butterflyWhiteAura = new THREE.Mesh(bfAuraGeo, bfWhiteAuraMat);
+  butterflyWhiteAura.frustumCulled = false;
+  const butterflyOrangeAura = new THREE.Mesh(bfAuraGeo, bfOrangeAuraMat);
+  butterflyOrangeAura.position.z = -0.005;
+  butterflyOrangeAura.frustumCulled = false;
+  butterflyMotion.add(butterflyWhiteAura, butterflyOrangeAura);
+
+  const bfMotePositions = new Float32Array(6 * 3);
+  const bfMoteGeo = trackGeo(new THREE.BufferGeometry());
+  bfMoteGeo.setAttribute('position', new THREE.BufferAttribute(bfMotePositions, 3));
+  const bfMoteMat = new THREE.PointsMaterial({
+    map: textures.sparkSprite,
+    color: 0xffffff,
+    size: 0.055,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    sizeAttenuation: true,
+  });
+  disposables.push(bfMoteMat);
+  const butterflyMotes = new THREE.Points(bfMoteGeo, bfMoteMat);
+  butterflyMotes.frustumCulled = false;
+  butterflyMotion.add(butterflyMotes);
 
   return {
     rig: {
@@ -910,8 +1132,11 @@ export function buildCharacterRig(
       capeLower,
       swordGroup,
       leftSwordGroup,
+      sSwordMount: sSwordGroup,
+      leftSeraphSwordMount: leftSeraphSword,
       shieldGroup,
       bowGroup,
+      seraphBowMount: seraphBowGroup,
       bowGripAuraGroup,
       bowGripRingMesh,
       quiverGroup,
@@ -933,16 +1158,37 @@ export function buildCharacterRig(
       auraRuneMesh,
       transformBeamMesh,
       auraParticles,
-      auraLight,
+      upgradeSwordAuraGroup,
+      upgradeBowAuraGroup,
+      handLightningRightGroup,
+      handLightningLeftGroup,
+      baseSwordLightningGroup,
+      baseBowLightningGroup,
+      butterflyRoot,
+      butterflyMotion,
+      butterflyLeftWing,
+      butterflyRightWing,
+      butterflyWhiteAura,
+      butterflyOrangeAura,
+      butterflyMotes,
     },
     baseSwordMeshes,
     seraphicSwordMeshes,
+    seraphicProceduralSwordMeshes,
     baseBowMeshes,
     seraphicBowMeshes,
+    seraphicProceduralBowMeshes,
     lightningRibbons,
     circleLightningRibbons,
+    handLightningRightSlots,
+    handLightningLeftSlots,
+    baseSwordLightningSlots,
+    baseBowLightningSlots,
     bladeAuraMat,
+    upgradeSwordAuraMat,
+    upgradeBowAuraMat,
     gripRingMat,
+    baseBowRingMat,
     bowStringMat,
     weaponMaterials: {
       swordBladeMat,
@@ -956,6 +1202,7 @@ export function buildCharacterRig(
     auraParticleRadii,
     auraParticleSpeeds,
     auraParticlePositions,
+    butterflyMotePositions: bfMotePositions,
     slashCrescentGeo,
     spinCrescentGeo,
     disposables,

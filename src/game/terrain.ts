@@ -381,8 +381,8 @@ export function createInstancedGrassField(
   const uPlayerPos = { value: new THREE.Vector3(0, 0, 12) };
   const uMonsterPos = { value: new THREE.Vector3(999, 0, 999) };
   const uSlashPulse = { value: 0 };
-  const uFadeStart = { value: isMobile ? 25.0 : 34.0 };
-  const uFadeEnd = { value: isMobile ? 35.0 : 48.0 };
+  const uFadeStart = { value: isMobile ? 20.0 : 28.0 };
+  const uFadeEnd = { value: isMobile ? 28.0 : 38.0 };
 
   // Fast MeshLambertMaterial + baked vertex AO instead of heavy PBR MeshStandardMaterial + shadow taps
   const grassMat = new THREE.MeshLambertMaterial({
@@ -660,8 +660,8 @@ export function createInstancedGrassField(
   let windClock = 0;
   let currentQuality: QualityLevel = isMobile ? 'medium' : 'high';
   let userEnabled = true;
-  let cullDistanceM = isMobile ? 35 : 48;
-  let lodDistanceM = isMobile ? 16 : 22;
+  let cullDistanceM = isMobile ? 28 : 38;
+  let lodDistanceM = isMobile ? 13 : 17;
 
   let visibleChunks = 0;
   let nearTufts = 0;
@@ -706,11 +706,11 @@ export function createInstancedGrassField(
     setQuality: (quality: QualityLevel) => {
       currentQuality = quality;
       if (quality === 'high') {
-        cullDistanceM = isMobile ? 38 : 50;
-        lodDistanceM = isMobile ? 17 : 23;
-      } else if (quality === 'medium') {
         cullDistanceM = isMobile ? 30 : 40;
         lodDistanceM = isMobile ? 14 : 18;
+      } else if (quality === 'medium') {
+        cullDistanceM = isMobile ? 24 : 32;
+        lodDistanceM = isMobile ? 11 : 14;
       }
       applyDensityAndVisibility();
     },

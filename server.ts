@@ -13,10 +13,11 @@ import {
 import {
   ARMOR_SET_DEFS,
   DEFAULT_EQUIPPED_GEAR,
-  isValidArmorSetTier,
-  isValidGearSlotTier,
   MONSTER_TIER_STATS,
+  normalizeArmorSetTier,
+  normalizeGearSlotTier,
   rollGearPieceDropForMonsterLevel,
+  rollUpgradeStoneDrops,
   type ArmorSetTier,
   type EquippedGearMap,
   type MonsterKind,
@@ -67,6 +68,7 @@ interface ServerMonster {
   attackHitFired: boolean;
   patrolAngle: number;
   patrolTimer: number;
+  holdingRange: boolean;
   knockX: number;
   knockZ: number;
 }
@@ -100,14 +102,14 @@ function clampFinite(val: unknown, fallback: number, min: number, max: number): 
 function sanitizeGearMap(raw: unknown): EquippedGearMap {
   const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   return {
-    helm: isValidGearSlotTier(src.helm) ? src.helm : DEFAULT_EQUIPPED_GEAR.helm,
-    armor: isValidGearSlotTier(src.armor) ? src.armor : DEFAULT_EQUIPPED_GEAR.armor,
-    arms: isValidGearSlotTier(src.arms) ? src.arms : DEFAULT_EQUIPPED_GEAR.arms,
-    boots: isValidGearSlotTier(src.boots) ? src.boots : DEFAULT_EQUIPPED_GEAR.boots,
-    ring: isValidGearSlotTier(src.ring) ? src.ring : DEFAULT_EQUIPPED_GEAR.ring,
-    neck: isValidGearSlotTier(src.neck) ? src.neck : DEFAULT_EQUIPPED_GEAR.neck,
-    sword: isValidGearSlotTier(src.sword) ? src.sword : DEFAULT_EQUIPPED_GEAR.sword,
-    bow: isValidGearSlotTier(src.bow) ? src.bow : DEFAULT_EQUIPPED_GEAR.bow,
+    helm: normalizeGearSlotTier(src.helm, DEFAULT_EQUIPPED_GEAR.helm),
+    armor: normalizeGearSlotTier(src.armor, DEFAULT_EQUIPPED_GEAR.armor),
+    arms: normalizeGearSlotTier(src.arms, DEFAULT_EQUIPPED_GEAR.arms),
+    boots: normalizeGearSlotTier(src.boots, DEFAULT_EQUIPPED_GEAR.boots),
+    ring: normalizeGearSlotTier(src.ring, DEFAULT_EQUIPPED_GEAR.ring),
+    neck: normalizeGearSlotTier(src.neck, DEFAULT_EQUIPPED_GEAR.neck),
+    sword: normalizeGearSlotTier(src.sword, DEFAULT_EQUIPPED_GEAR.sword),
+    bow: normalizeGearSlotTier(src.bow, DEFAULT_EQUIPPED_GEAR.bow),
   };
 }
 
@@ -115,7 +117,7 @@ function sanitizePlayerState(id: string, raw: Partial<NetworkPlayerState>, prevM
   const mapId = typeof raw.mapId === 'string' && WORLD_MAPS_REGISTRY[raw.mapId] ? raw.mapId : prevMapId ?? ACTIVE_MAP_ID;
   const maxHp = Math.max(100, Math.min(500000, Math.round(clampFinite(raw.maxHp, 160, 100, 500000))));
   const hp = Math.max(0, Math.min(maxHp, Math.round(clampFinite(raw.hp, maxHp, 0, maxHp))));
-  const equippedSet: ArmorSetTier = isValidArmorSetTier(raw.equippedSet) ? raw.equippedSet : 'starter';
+  const equippedSet: ArmorSetTier = normalizeArmorSetTier(raw.equippedSet, 'lv1');
   return {
     id,
     name:
@@ -137,6 +139,20 @@ function sanitizePlayerState(id: string, raw: Partial<NetworkPlayerState>, prevM
     armorEquipped: typeof raw.armorEquipped === 'boolean' ? raw.armorEquipped : true,
     equippedSet,
     equippedGear: sanitizeGearMap(raw.equippedGear),
+    weaponUpgradeTier:
+      raw.weaponUpgradeTier === 6 ||
+      raw.weaponUpgradeTier === 8 ||
+      raw.weaponUpgradeTier === 13 ||
+      raw.weaponUpgradeTier === 15
+        ? raw.weaponUpgradeTier
+        : 0,
+    armorButterflyTier:
+      raw.armorButterflyTier === 6 ||
+      raw.armorButterflyTier === 8 ||
+      raw.armorButterflyTier === 13 ||
+      raw.armorButterflyTier === 15
+        ? raw.armorButterflyTier
+        : 0,
     isTransformed: Boolean(raw.isTransformed),
     isSliding: Boolean(raw.isSliding),
     isDead: Boolean(raw.isDead),
@@ -147,9 +163,9 @@ function sanitizePlayerState(id: string, raw: Partial<NetworkPlayerState>, prevM
 
 function getBossKindForMap(mapData: WorldMapData): MonsterKind | null {
   if (mapData.bossSpawn.level <= 0) return null;
-  if (mapData.biome === 'demon_cave' || mapData.bossSpawn.level === 31) return 'lv31_bone';
-  if (mapData.biome === 'ghost_wasteland' || mapData.bossSpawn.level === 50) return 'lv50_giant';
-  return 'lv15_treant';
+  if (mapData.biome === 'demon_cave' || mapData.bossSpawn.level === 31) return 'lv31_worm_boss';
+  if (mapData.biome === 'ghost_wasteland' || mapData.bossSpawn.level === 50) return 'lv50_red_giant_boss';
+  return 'lv18_panther_boss';
 }
 
 function createServerMonster(
@@ -183,7 +199,8 @@ function createServerMonster(
     attackCount: 0,
     attackHitFired: false,
     patrolAngle: Math.random() * Math.PI * 2,
-    patrolTimer: 1.5 + Math.random() * 2,
+    patrolTimer: 2.2 + Math.random() * 2.5,
+    holdingRange: false,
     knockX: 0,
     knockZ: 0,
   };
@@ -196,10 +213,10 @@ function toNetworkMonster(m: ServerMonster): NetworkMonsterState {
     name: m.stats.name,
     level: m.stats.level,
     isBoss: m.stats.isBoss,
-    x: Math.round(m.x * 100) / 100,
-    y: Math.round(m.y * 100) / 100,
-    z: Math.round(m.z * 100) / 100,
-    yaw: Math.round(m.yaw * 1000) / 1000,
+    x: Math.round(m.x * 1000) / 1000,
+    y: Math.round(m.y * 1000) / 1000,
+    z: Math.round(m.z * 1000) / 1000,
+    yaw: Math.round(m.yaw * 10000) / 10000,
     hp: Math.max(0, Math.round(m.hp)),
     maxHp: m.maxHp,
     state: m.state,
@@ -329,7 +346,12 @@ function spawnDropOnMap(
   amount: number,
   x: number,
   z: number,
-  opts?: { gearTier?: ArmorSetTier; gearPiece?: NetworkWorldDrop['gearPiece']; ownerHintId?: string },
+  opts?: {
+    gearTier?: ArmorSetTier;
+    gearPiece?: NetworkWorldDrop['gearPiece'];
+    upgradePlus?: number;
+    ownerHintId?: string;
+  },
 ): void {
   const angle = Math.random() * Math.PI * 2;
   const jitter = kind === 'gold' ? 0.55 : 0.95;
@@ -342,6 +364,7 @@ function spawnDropOnMap(
     amount,
     gearTier: opts?.gearTier,
     gearPiece: opts?.gearPiece,
+    upgradePlus: opts?.upgradePlus,
     x: Math.round(dx * 100) / 100,
     y: Math.round((groundHeightAt(dx, dz, inst.mapData.biome) + 0.15) * 100) / 100,
     z: Math.round(dz * 100) / 100,
@@ -526,10 +549,11 @@ function stepServerWorld(): void {
         }
       } else if (m.state === 'attack') {
         m.stateTimer += dt;
+        const isRanged = m.stats.combatStyle === 'ranged';
         if (nearestPlayer) {
           desiredYaw = Math.atan2(nearestPlayer.x - m.x, nearestPlayer.z - m.z);
           m.targetPlayerId = nearestPlayer.id;
-          if (m.stateTimer < 0.24 && nearestDist > m.stats.bodyRadius + 0.85) {
+          if (!isRanged && m.stateTimer < 0.24 && nearestDist > m.stats.bodyRadius + 0.85) {
             moveSpeed = m.stats.isBoss ? 4.4 : 3.0;
           }
           if (m.stateTimer >= 0.2 && !m.attackHitFired) {
@@ -548,6 +572,8 @@ function stepServerWorld(): void {
                 level: m.stats.level,
                 attackMult: m.bossSlamMode ? 1.45 : 1.0,
                 isBossSlam: m.bossSlamMode,
+                isRanged,
+                vfxColorHex: m.stats.attackLightHex,
               });
             }
           }
@@ -561,46 +587,60 @@ function stepServerWorld(): void {
         m.state = 'chase';
         m.targetPlayerId = nearestPlayer.id;
         desiredYaw = Math.atan2(nearestPlayer.x - m.x, nearestPlayer.z - m.z);
+        const isRanged = m.stats.combatStyle === 'ranged';
+        const stopChaseDist = isRanged
+          ? m.stats.attackRange * 0.85
+          : m.stats.isBoss
+            ? 3.1
+            : 1.75;
+        if (m.holdingRange && nearestDist > stopChaseDist + 0.45) {
+          m.holdingRange = false;
+        } else if (!m.holdingRange && nearestDist <= stopChaseDist) {
+          m.holdingRange = true;
+        }
         if (nearestDist <= m.stats.attackRange && m.attackCooldown <= 0) {
           m.state = 'windup';
           m.stateTimer = 0;
+          m.holdingRange = true;
           m.bossSlamMode = m.stats.isBoss && m.attackCount % 3 === 2;
-        } else if (nearestDist > (m.stats.isBoss ? 3.2 : 1.75)) {
+        } else if (!m.holdingRange) {
           moveSpeed = m.stats.moveSpeed;
         }
       } else {
         m.state = 'patrol';
+        m.holdingRange = false;
         m.targetPlayerId = null;
         m.patrolTimer -= dt;
         if (m.patrolTimer <= 0) {
-          m.patrolTimer = 2.4 + Math.random() * 2.5;
-          m.patrolAngle += (Math.random() - 0.5) * 2.2;
+          m.patrolTimer = 3.0 + Math.random() * 2.8;
+          m.patrolAngle += (Math.random() - 0.5) * 1.15;
         }
         if (distFromHome > (m.stats.isBoss ? 9.5 : 4.5)) {
           desiredYaw = Math.atan2(m.homeX - m.x, m.homeZ - m.z);
         } else {
           desiredYaw = m.patrolAngle;
         }
-        moveSpeed = m.stats.isBoss ? 1.9 : 1.65;
+        moveSpeed = m.stats.isBoss ? 1.8 : 1.55;
       }
 
-      m.yaw += shortestAngleDiff(m.yaw, desiredYaw) * Math.min(1, dt * 8);
+      const yawRate = m.state === 'patrol' ? 4.8 : 8.5;
+      m.yaw += shortestAngleDiff(m.yaw, desiredYaw) * Math.min(1, dt * yawRate);
       if (moveSpeed > 0.05) {
         m.x += Math.sin(m.yaw) * moveSpeed * dt;
         m.z += Math.cos(m.yaw) * moveSpeed * dt;
       }
 
-      // Soft separation with living players
+      // Soft separation with living players (kept inside stopChaseDist to prevent back-and-forth bouncing)
       for (const p of playersInMap) {
         if (p.isDead) continue;
         const pdx = m.x - p.x;
         const pdz = m.z - p.z;
         const pDist = Math.hypot(pdx, pdz);
-        const minDist = m.stats.bodyRadius + 0.72;
+        const minDist = m.stats.bodyRadius + 0.52;
         if (pDist < minDist && pDist > 0.001) {
           const push = minDist - pDist;
-          m.x += (pdx / pDist) * push * 0.55;
-          m.z += (pdz / pDist) * push * 0.55;
+          m.x += (pdx / pDist) * push * 0.3;
+          m.z += (pdz / pDist) * push * 0.3;
         }
       }
 
@@ -655,15 +695,49 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, onlinePlayers, maps: mapInstances.size });
   });
 
+  app.use('/models', (req, res, next) => {
+    if (req.path.endsWith('.glb')) {
+      res.setHeader('Content-Type', 'model/gltf-binary');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    }
+    next();
+  });
+
+  const publicDir = path.resolve(__dirname, 'public');
   const distDir = path.resolve(__dirname, 'dist');
   const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(distDir);
 
   if (isProd) {
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        maxAge: '7d',
+        setHeaders(res, filePath) {
+          if (filePath.endsWith('.glb') || filePath.endsWith('.webp') || filePath.endsWith('.jpg')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      }),
+    );
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
+    if (fs.existsSync(publicDir)) {
+      app.use(
+        express.static(publicDir, {
+          maxAge: '7d',
+          fallthrough: true,
+          setHeaders(res, filePath) {
+            if (filePath.endsWith('.glb')) {
+              res.setHeader('Content-Type', 'model/gltf-binary');
+              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            } else if (filePath.endsWith('.webp') || filePath.endsWith('.jpg')) {
+              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            }
+          },
+        }),
+      );
+    }
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
@@ -676,6 +750,10 @@ async function startServer(): Promise<void> {
   }
 
   const server = http.createServer(app);
+  // Keep HTTP sockets open past upstream Cloud Run/GCP LB idle timeouts to avoid mid-stream resets
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+  server.requestTimeout = 300_000;
   const wss = new WebSocketServer({ server, path: '/ws' });
 
   wss.on('connection', (ws) => {
@@ -848,16 +926,33 @@ async function startServer(): Promise<void> {
             }
           }
 
+          const stoneDrops = rollUpgradeStoneDrops(m.stats.isBoss);
+          for (const stoneKind of stoneDrops) {
+            spawnDropOnMap(inst, stoneKind, 1, m.x, m.z, { ownerHintId: conn.id });
+            if (stoneKind === 'upgrade_stone_super') {
+              emitSystemChat(
+                `[ดรอปตำนาน!] ${conn.player.name} พิชิต ${m.stats.name} Lv.${m.stats.level} ดรอป หินซุปเปอร์!`,
+                inst.mapData.mapId,
+              );
+            } else if (stoneKind === 'upgrade_stone_high') {
+              emitSystemChat(
+                `[แรร์ดรอป] ${conn.player.name} พิชิต ${m.stats.name} Lv.${m.stats.level} ดรอป หินสกัดระดับสูง!`,
+                inst.mapData.mapId,
+              );
+            }
+          }
+
           const pieceDrop = rollGearPieceDropForMonsterLevel(m.stats.level, m.stats.isBoss);
           if (pieceDrop) {
             spawnDropOnMap(inst, 'gear_piece', 1, m.x, m.z, {
               gearTier: pieceDrop.tier,
               gearPiece: pieceDrop.piece,
+              upgradePlus: pieceDrop.upgradePlus,
               ownerHintId: conn.id,
             });
             const def = ARMOR_SET_DEFS[pieceDrop.tier];
             emitSystemChat(
-              `[แรร์ดรอป] ${conn.player.name} พิชิต ${m.stats.name} Lv.${m.stats.level} ดรอปชิ้นส่วน ${def.shortName} (Lv.${def.requiredLevel}+) ลงบนพื้น!`,
+              `[แรร์ดรอป] ${conn.player.name} พิชิต ${m.stats.name} Lv.${m.stats.level} ดรอปชิ้นส่วน ${def.shortName} +${pieceDrop.upgradePlus} (Lv.${def.requiredLevel}+) ลงบนพื้น!`,
               inst.mapData.mapId,
             );
           } else if (m.stats.isBoss) {

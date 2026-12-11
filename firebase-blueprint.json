@@ -95,7 +95,7 @@
     },
     "PlayerSave": {
       "title": "PlayerSave",
-      "description": "Authenticated player level and combat statistics synced in real time without PII.",
+      "description": "Authenticated player level, combat statistics, 6-tier equipment, blacksmith upgrades, mining inventory, and last realm coordinates synced in real time without PII.",
       "type": "object",
       "properties": {
         "userId": {
@@ -108,102 +108,57 @@
           "minLength": 1,
           "maxLength": 48
         },
-        "level": {
-          "type": "number"
-        },
-        "exp": {
-          "type": "number"
-        },
-        "monstersSlain": {
-          "type": "number"
-        },
-        "bossesSlain": {
-          "type": "number"
-        },
-        "manaHits": {
-          "type": "number"
-        },
-        "highestDamage": {
-          "type": "number"
-        },
-        "gold": {
-          "type": "number"
-        },
-        "hpPotions": {
-          "type": "number"
-        },
-        "expPotions": {
-          "type": "number"
-        },
-        "divineElixirs": {
-          "type": "number"
-        },
-        "manaShards": {
-          "type": "number"
-        },
-        "ancientKeys": {
-          "type": "number"
-        },
-        "magicScrolls": {
-          "type": "number"
-        },
-        "beastTrophies": {
-          "type": "number"
-        },
-        "bossCores": {
-          "type": "number"
-        },
-        "starterSets": {
-          "type": "number"
-        },
-        "kings1Sets": {
-          "type": "number"
-        },
-        "kings2Sets": {
-          "type": "number"
-        },
-        "pieceCounts": {
-          "type": "object"
-        },
+        "level": { "type": "number" },
+        "exp": { "type": "number" },
+        "monstersSlain": { "type": "number" },
+        "bossesSlain": { "type": "number" },
+        "manaHits": { "type": "number" },
+        "highestDamage": { "type": "number" },
+        "gold": { "type": "number" },
+        "hpPotions": { "type": "number" },
+        "expPotions": { "type": "number" },
+        "divineElixirs": { "type": "number" },
+        "warpScrolls": { "type": "number" },
+        "manaShards": { "type": "number" },
+        "ancientKeys": { "type": "number" },
+        "magicScrolls": { "type": "number" },
+        "beastTrophies": { "type": "number" },
+        "bossCores": { "type": "number" },
+        "crystalSeals": { "type": "number" },
+        "upgradeStonesNormal": { "type": "number" },
+        "upgradeStonesHigh": { "type": "number" },
+        "upgradeStonesSuper": { "type": "number" },
+        "miningGloves": { "type": "number" },
+        "miningGloveDurability": { "type": "number" },
+        "setCounts": { "type": "object" },
+        "starterSets": { "type": "number" },
+        "kings1Sets": { "type": "number" },
+        "kings2Sets": { "type": "number" },
+        "pieceCounts": { "type": "object" },
+        "gearUpgradeLevels": { "type": "object" },
         "equippedSet": {
           "type": "string",
-          "enum": ["starter", "kings1", "kings2"],
+          "enum": ["lv1", "lv10", "lv20", "lv30", "lv40", "lv50"],
           "maxLength": 16
         },
-        "equippedGear": {
-          "type": "object"
-        },
-        "armorEquipped": {
-          "type": "boolean"
-        },
+        "equippedGear": { "type": "object" },
+        "armorEquipped": { "type": "boolean" },
         "weaponMode": {
           "type": "string",
           "enum": ["sword", "bow"],
           "maxLength": 16
         },
-        "isTransformed": {
-          "type": "boolean"
-        },
-        "preferences": {
-          "type": "object"
-        },
+        "isTransformed": { "type": "boolean" },
+        "preferences": { "type": "object" },
         "lastMapId": {
           "type": "string",
           "maxLength": 64,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
-        "lastPosX": {
-          "type": "number"
-        },
-        "lastPosZ": {
-          "type": "number"
-        },
-        "lastYaw": {
-          "type": "number"
-        },
-        "playerHp": {
-          "type": "number"
-        },
+        "lastPosX": { "type": "number" },
+        "lastPosZ": { "type": "number" },
+        "lastYaw": { "type": "number" },
+        "playerHp": { "type": "number" },
         "updatedAt": {
           "type": "string",
           "format": "date-time"
@@ -222,15 +177,24 @@
         "hpPotions",
         "expPotions",
         "divineElixirs",
+        "warpScrolls",
         "manaShards",
         "ancientKeys",
         "magicScrolls",
         "beastTrophies",
         "bossCores",
+        "crystalSeals",
+        "upgradeStonesNormal",
+        "upgradeStonesHigh",
+        "upgradeStonesSuper",
+        "miningGloves",
+        "miningGloveDurability",
+        "setCounts",
         "starterSets",
         "kings1Sets",
         "kings2Sets",
         "pieceCounts",
+        "gearUpgradeLevels",
         "equippedSet",
         "equippedGear",
         "armorEquipped",
@@ -270,7 +234,7 @@
     },
     "/playerSaves/{userId}": {
       "schema": { "$ref": "#/entities/PlayerSave" },
-      "description": "Per-player real-time combat progression and statistics owned by the authenticated user."
+      "description": "Per-player real-time combat progression, 6-tier gear, blacksmith upgrades, mining items, and coordinates owned by the authenticated user."
     },
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminUser" },

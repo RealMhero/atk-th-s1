@@ -2,13 +2,23 @@ import type { ComponentType } from 'react';
 import type { GameHUDProps } from '../components/GameHUD';
 import {
   type MapLoadSource,
+  preloadAllWorldMaps,
   preloadUiAndMediaAssets,
-  preloadWorldMap,
 } from '../firebase/mapService';
+import {
+  ALL_PRELOAD_MODEL_URLS,
+  type AssetFetchMeta,
+  markPatchFirstDownloadCompleted,
+  ModelByteProgressTracker,
+} from './assetDownloader';
+import { preloadBlacksmithNpcModel } from './blacksmithNpc';
 import { preloadCharacterGlbModels } from './character/glbModels';
 import type { FantasyGameEngine, HudSnapshot } from './GameEngine';
 import { ACTIVE_MAP_ID, type PlayerSaveData, type WorldMapData } from './mapData';
+import { preloadAllMonsterGlbModels } from './monsterGlbModels';
 import type { GameSettings } from './settings';
+import { preloadVillageGuardModel } from './villageGuard';
+import { preloadVillageNpcModels } from './villageNpcs';
 import { preloadTreeGlbModel } from './world/treeModel';
 
 export interface UnifiedPreloadResult {
@@ -24,7 +34,7 @@ export interface UnifiedPreloadOptions {
   getLatestSave: () => PlayerSaveData | null;
   onHudUpdate: (snap: HudSnapshot) => void;
   onMapLoaded?: (mapData: WorldMapData, source: MapLoadSource) => void;
-  onProgress: (pct: number, label: string) => void;
+  onProgress: (pct: number, label: string, loadedMb?: number, totalMb?: number) => void;
   isCancelled: () => boolean;
 }
 
@@ -47,62 +57,64 @@ export async function preloadAllGameResources(
     isCancelled,
   } = options;
 
-  let highestPct = 4;
-  let mapPct = 0; // 0..1
-  let mediaPct = 0; // 0..1
-  let chunksPct = 0; // 0..1
-  let modelsPct = 0; // 0..1
-  let latestLabel = 'กำลังโหลดข้อมูลแผนที่ Firebase, โมเดลตัวละคร 3D และ UI พร้อมกัน...';
+  const tracker = new ModelByteProgressTracker(ALL_PRELOAD_MODEL_URLS);
+  let highestPct = 2;
+  let latestLabel = 'กำลังโหลดข้อมูลแผนที่และโมเดลมอนสเตอร์ 3D ทั้งหมด...';
 
-  const emitParallelProgress = (label?: string) => {
+  const emitProgress = (label?: string) => {
     if (isCancelled()) return;
     if (label) latestLabel = label;
-    const combined = Math.round(4 + mapPct * 15 + mediaPct * 10 + chunksPct * 8 + modelsPct * 8);
-    highestPct = Math.max(highestPct, Math.min(45, combined));
-    onProgress(highestPct, latestLabel);
+    const snap = tracker.getSnapshot();
+    highestPct = Math.max(highestPct, Math.min(84, Math.round(3 + snap.fraction * 81)));
+    onProgress(highestPct, latestLabel, snap.loadedMb, snap.totalMb);
   };
 
-  emitParallelProgress();
+  emitProgress();
 
-  // Stage 1: Fetch Firebase Map, GLB 3D models, UI images, and split JS chunks in parallel
+  const onBytes = (url: string, loaded: number, total: number, meta?: AssetFetchMeta) => {
+    tracker.update(url, loaded, total, meta);
+    emitProgress();
+  };
+
+  // Stage 1: Fetch all 4 maps, all 12 monster GLBs, hero/armor/wing/weapon GLBs, blacksmith NPC GLB, tree GLB & UI media upfront
   const [mapResult, engineMod, hudMod] = await Promise.all([
-    preloadWorldMap(ACTIVE_MAP_ID, (rawPct, label) => {
-      mapPct = Math.min(1, Math.max(0, (rawPct - 12) / 32));
-      emitParallelProgress(label);
+    preloadAllWorldMaps(ACTIVE_MAP_ID, (done, total, mapName) => {
+      emitProgress(`โหลดข้อมูลแมพ "${mapName}" (${done}/${total}) และแพทช์ 3D...`);
     }),
-    import('./GameEngine').then((mod) => {
-      chunksPct += 0.5;
-      emitParallelProgress();
-      return mod;
-    }),
-    import('../components/GameHUD').then((mod) => {
-      chunksPct += 0.5;
-      emitParallelProgress();
-      return mod;
-    }),
-    preloadUiAndMediaAssets((rawPct, label) => {
-      mediaPct = Math.min(1, Math.max(0, (rawPct - 46) / 26));
-      emitParallelProgress(label);
-    }),
-    Promise.all([
-      preloadCharacterGlbModels((frac, label) => {
-        modelsPct = frac * 0.85;
-        emitParallelProgress(label);
-      }),
-      preloadTreeGlbModel().then(() => {
-        modelsPct = Math.max(modelsPct, 1);
-        emitParallelProgress();
-      }),
-    ]),
+    import('./GameEngine'),
+    import('../components/GameHUD'),
+    preloadUiAndMediaAssets(),
+    preloadCharacterGlbModels((_frac, label) => {
+      emitProgress(label);
+    }, onBytes),
+    preloadBlacksmithNpcModel((_frac, label) => {
+      emitProgress(label);
+    }, onBytes),
+    preloadVillageNpcModels((_frac, label) => {
+      emitProgress(label);
+    }, onBytes),
+    preloadVillageGuardModel((_frac, label) => {
+      emitProgress(label);
+    }, onBytes),
+    preloadTreeGlbModel((loaded, total, meta) => onBytes('/models/tonmai1-v1.glb', loaded, total, meta)),
+    preloadAllMonsterGlbModels(
+      onBytes,
+      (done, total) => {
+        emitProgress(`กำลังโหลดโมเดลมอนสเตอร์และบอสทั้งหมด (${done}/${total})...`);
+      },
+      yieldNextFrame,
+    ),
   ]);
 
   if (isCancelled()) return null;
 
+  markPatchFirstDownloadCompleted();
   onMapLoaded?.(mapResult.mapData, mapResult.source);
-  highestPct = Math.max(highestPct, 45);
-  onProgress(highestPct, 'กำลังประกอบโลก 3D แบบแยกเฟรมเพื่อกันเกมค้าง...');
+  const fullSnap = tracker.getSnapshot();
+  highestPct = Math.max(highestPct, 85);
+  onProgress(highestPct, 'กำลังประกอบโลก 3D...', fullSnap.loadedMb, fullSnap.totalMb);
 
-  // Stage 2: Frame-yielded 3D Engine construction (textures -> terrain -> world -> hero -> monsters -> shader warm)
+  // Stage 2: Frame-yielded 3D Engine construction
   const engine = await engineMod.FantasyGameEngine.createAsync(mountEl, onHudUpdate, {
     mapData: mapResult.mapData,
     initialPaused: true,
@@ -110,8 +122,9 @@ export async function preloadAllGameResources(
     isCancelled,
     onProgress: (enginePct, label) => {
       if (isCancelled()) return;
-      highestPct = Math.max(highestPct, Math.min(94, enginePct));
-      onProgress(highestPct, label);
+      const t = Math.min(1, Math.max(0, (enginePct - 46) / 48));
+      highestPct = Math.max(highestPct, Math.min(99, Math.round(85 + t * 14)));
+      onProgress(highestPct, label, fullSnap.loadedMb, fullSnap.totalMb);
     },
   });
 
@@ -126,17 +139,13 @@ export async function preloadAllGameResources(
     engine.applyPlayerSave(saved);
   }
 
-  // Stage 3: Pre-warm 2 paused render passes so entering play has 0 frame hitch
-  onProgress(96, 'กำลังอุ่นเฟรมเรนเดอร์และระบบสกิลล่วงหน้า...');
   await yieldNextFrame();
-  await yieldNextFrame();
-
   if (isCancelled()) {
     engine.dispose();
     return null;
   }
 
-  onProgress(100, 'โหลดข้อมูลทั้งหมดเสร็จสมบูรณ์ พร้อมเข้าสู่โลก 3D แล้ว');
+  onProgress(100, 'โหลดข้อมูลทั้งหมดเสร็จสมบูรณ์ พร้อมเข้าสู่โลก 3D แล้ว', fullSnap.totalMb, fullSnap.totalMb);
 
   return {
     engine,

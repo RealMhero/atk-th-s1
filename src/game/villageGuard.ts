@@ -1,8 +1,281 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import {
+  type AssetFetchMeta,
+  fetchArrayBufferWithProgress,
+  getKnownModelBytes,
+  parseGlbArrayBuffer,
+} from './assetDownloader';
 import type { GuardSpawnDef } from './mapData';
 import { groundHeightAt } from './terrain';
 import type { ProceduralTexturePack } from './textures';
 import type { WorldCollider } from './world';
+
+const GUARD_MODEL_URL = '/models/npcyam-v1.glb';
+
+// 17-bone anatomical rig calibrated to npcyam-v1.glb after centering (-0.045, +0.95173, 0)
+const BONE_PELVIS = 0;
+const BONE_WAIST = 1;
+const BONE_CHEST = 2;
+const BONE_NECK = 3;
+const BONE_HEAD = 4;
+const BONE_L_SHOULDER = 5;
+const BONE_L_ELBOW = 6;
+const BONE_L_WRIST = 7;
+const BONE_R_SHOULDER = 8;
+const BONE_R_ELBOW = 9;
+const BONE_R_WRIST = 10;
+const BONE_L_HIP = 11;
+const BONE_L_KNEE = 12;
+const BONE_L_ANKLE = 13;
+const BONE_R_HIP = 14;
+const BONE_R_KNEE = 15;
+const BONE_R_ANKLE = 16;
+
+interface CachedGuardAsset {
+  geometry: THREE.BufferGeometry;
+  material: THREE.MeshStandardMaterial;
+}
+
+let cachedGuardAsset: CachedGuardAsset | null = null;
+let loadGuardPromise: Promise<CachedGuardAsset | null> | null = null;
+const guardReadyListeners = new Set<() => void>();
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = THREE.MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Computes distortion-free skinning weights for npcyam-v1.glb (after shifting -0.045 in X and +0.95173 in Y):
+ *  - Isolates the left halberd/spear completely onto BONE_L_WRIST so it stays rigid and never tears into the left leg.
+ *  - Anchors the right-hip scabbard cleanly onto BONE_PELVIS.
+ *  - Enforces a triangle-span pass across the leg midline (x = 0) so no tunic/skirt triangle splits between L and R legs.
+ */
+function bakeGuardSkinAttributes(geometry: THREE.BufferGeometry): void {
+  const posAttr = geometry.getAttribute('position') as THREE.BufferAttribute;
+  const count = posAttr.count;
+
+  // Identify every vertex belonging to any triangle that spans across x = 0 in the lower body
+  const centerBridgeVert = new Uint8Array(count);
+  const indexAttr = geometry.getIndex();
+  if (indexAttr) {
+    const triCount = Math.floor(indexAttr.count / 3);
+    for (let t = 0; t < triCount; t++) {
+      const i0 = indexAttr.getX(t * 3);
+      const i1 = indexAttr.getX(t * 3 + 1);
+      const i2 = indexAttr.getX(t * 3 + 2);
+      const minX = Math.min(posAttr.getX(i0), posAttr.getX(i1), posAttr.getX(i2));
+      const maxX = Math.max(posAttr.getX(i0), posAttr.getX(i1), posAttr.getX(i2));
+      const minY = Math.min(posAttr.getY(i0), posAttr.getY(i1), posAttr.getY(i2));
+      if (minY < 0.91 && minX <= 0.001 && maxX >= -0.001) {
+        centerBridgeVert[i0] = 1;
+        centerBridgeVert[i1] = 1;
+        centerBridgeVert[i2] = 1;
+      }
+    }
+  }
+
+  const skinIndices = new Uint16Array(count * 4);
+  const skinWeights = new Float32Array(count * 4);
+  const bones = [0, 0, 0, 0];
+  const weights = [0, 0, 0, 0];
+
+  const pushWeight = (slotCount: { n: number }, boneIdx: number, w: number) => {
+    if (w <= 0.0005 || slotCount.n >= 4) return;
+    bones[slotCount.n] = boneIdx;
+    weights[slotCount.n] = w;
+    slotCount.n += 1;
+  };
+
+  for (let i = 0; i < count; i++) {
+    const x = posAttr.getX(i);
+    const y = posAttr.getY(i);
+    const z = posAttr.getZ(i);
+    const absX = Math.abs(x);
+
+    bones.fill(0);
+    weights.fill(0);
+    const s = { n: 0 };
+
+    // 1. Halberd / Polearm carried cleanly on the left side (separated by clean gap from left leg)
+    const isHalberd =
+      (y > 1.32 && x < -0.265) ||
+      (y >= 0.88 && y <= 1.32 && x < -0.345) ||
+      (y <= 0.88 && x < -0.260);
+
+    if (isHalberd) {
+      pushWeight(s, BONE_L_WRIST, 1.0);
+    }
+    // 2. Head & Helmet
+    else if (y >= 1.54) {
+      const wHead = smoothstep(1.56, 1.66, y);
+      const wNeck = (1 - wHead) * smoothstep(1.48, 1.58, y);
+      const wChest = Math.max(0, 1 - wHead - wNeck);
+      pushWeight(s, BONE_HEAD, wHead);
+      pushWeight(s, BONE_NECK, wNeck);
+      pushWeight(s, BONE_CHEST, wChest);
+    }
+    // 3. Arms (Left holds halberd gently, Right swings naturally)
+    else if (y >= 0.82 && absX >= 0.175) {
+      const isLeft = x < 0;
+      const bSh = isLeft ? BONE_L_SHOULDER : BONE_R_SHOULDER;
+      const bEl = isLeft ? BONE_L_ELBOW : BONE_R_ELBOW;
+      const bWr = isLeft ? BONE_L_WRIST : BONE_R_WRIST;
+
+      const wArmSocket = smoothstep(0.175, 0.245, absX);
+      const wChest = Math.max(0, 1 - wArmSocket);
+
+      const wWrist = 1 - smoothstep(0.84, 0.94, y);
+      const wBelowElbow = 1 - smoothstep(1.14, 1.26, y);
+      const wElbow = Math.max(0, wBelowElbow - wWrist);
+      const wShoulder = Math.max(0, 1 - wBelowElbow);
+
+      pushWeight(s, BONE_CHEST, wChest);
+      pushWeight(s, bSh, wArmSocket * wShoulder);
+      pushWeight(s, bEl, wArmSocket * wElbow);
+      pushWeight(s, bWr, wArmSocket * wWrist);
+    }
+    // 4. Right hip sword scabbard (rigidly anchored to pelvis so leg strides never distort it)
+    else if (y < 0.86 && x > 0.275) {
+      pushWeight(s, BONE_PELVIS, 1.0);
+    }
+    // 5. Lower body: Legs, rear tunic/cloak hem, and crotch bridge
+    else if (y < 0.88) {
+      const isRearCloak = z < -0.115 && y >= 0.20 ? smoothstep(-0.095, -0.165, z) : 0;
+      const isCenterSeam = centerBridgeVert[i] ? 1 : 1 - smoothstep(0.018, 0.058, absX);
+      const wPelvisY = smoothstep(0.71, 0.86, y);
+      const wPelvis = THREE.MathUtils.clamp(
+        Math.max(wPelvisY, isRearCloak * 0.96, isCenterSeam * smoothstep(0.18, 0.34, y)),
+        0,
+        1,
+      );
+      const wLeg = Math.max(0, 1 - wPelvis);
+
+      const isLeft = x < 0;
+      const bHip = isLeft ? BONE_L_HIP : BONE_R_HIP;
+      const bKnee = isLeft ? BONE_L_KNEE : BONE_R_KNEE;
+      const bAnkle = isLeft ? BONE_L_ANKLE : BONE_R_ANKLE;
+
+      const wAnkle = 1 - smoothstep(0.06, 0.14, y);
+      const wBelowKnee = 1 - smoothstep(0.41, 0.52, y);
+      const wKnee = Math.max(0, wBelowKnee - wAnkle);
+      const wHip = Math.max(0, 1 - wBelowKnee);
+
+      pushWeight(s, BONE_PELVIS, wPelvis);
+      pushWeight(s, bHip, wLeg * wHip);
+      pushWeight(s, bKnee, wLeg * wKnee);
+      pushWeight(s, bAnkle, wLeg * wAnkle);
+    }
+    // 6. Spine / Torso (Pelvis -> Waist -> Chest -> Neck)
+    else {
+      if (y < 1.10) {
+        const wWaist = smoothstep(0.88, 1.10, y);
+        pushWeight(s, BONE_PELVIS, 1 - wWaist);
+        pushWeight(s, BONE_WAIST, wWaist);
+      } else if (y < 1.32) {
+        const wChest = smoothstep(1.10, 1.32, y);
+        pushWeight(s, BONE_WAIST, 1 - wChest);
+        pushWeight(s, BONE_CHEST, wChest);
+      } else {
+        const wNeck = absX < 0.14 ? smoothstep(1.48, 1.56, y) : 0;
+        const wChest = Math.max(0, 1 - wNeck);
+        pushWeight(s, BONE_CHEST, wChest);
+        pushWeight(s, BONE_NECK, wNeck);
+      }
+    }
+
+    const sum = weights[0] + weights[1] + weights[2] + weights[3];
+    if (sum <= 0.0001) {
+      skinIndices[i * 4] = BONE_PELVIS;
+      skinWeights[i * 4] = 1.0;
+    } else {
+      const inv = 1 / sum;
+      for (let k = 0; k < 4; k++) {
+        skinIndices[i * 4 + k] = bones[k];
+        skinWeights[i * 4 + k] = weights[k] * inv;
+      }
+    }
+  }
+
+  geometry.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
+  geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
+}
+
+export function onVillageGuardModelReady(listener: () => void): () => void {
+  if (cachedGuardAsset) {
+    listener();
+    return () => {};
+  }
+  guardReadyListeners.add(listener);
+  return () => {
+    guardReadyListeners.delete(listener);
+  };
+}
+
+export async function preloadVillageGuardModel(
+  onProgress?: (pctFraction: number, label: string) => void,
+  onBytes?: (url: string, loaded: number, total: number, meta?: AssetFetchMeta) => void,
+): Promise<CachedGuardAsset | null> {
+  if (cachedGuardAsset) {
+    const known = getKnownModelBytes(GUARD_MODEL_URL);
+    onBytes?.(GUARD_MODEL_URL, known, known, { fromCache: true });
+    onProgress?.(1, 'โหลดโมเดลทหารยามประจำหมู่บ้านเรียบร้อย');
+    return cachedGuardAsset;
+  }
+  if (loadGuardPromise) return loadGuardPromise;
+
+  const loader = new GLTFLoader();
+  loadGuardPromise = (async () => {
+    const buffer = await fetchArrayBufferWithProgress(GUARD_MODEL_URL, (loaded, total, meta) => {
+      onBytes?.(GUARD_MODEL_URL, loaded, total, meta);
+    });
+    const gltf = await parseGlbArrayBuffer(loader, buffer);
+    let found: CachedGuardAsset | null = null;
+    gltf.scene.traverse((obj) => {
+      if (found || !(obj as THREE.Mesh).isMesh) return;
+      const mesh = obj as THREE.Mesh;
+      const srcMat = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial;
+      const mat = new THREE.MeshStandardMaterial({
+        map: srcMat?.map ?? null,
+        normalMap: srcMat?.normalMap ?? null,
+        roughnessMap: srcMat?.roughnessMap ?? null,
+        metalnessMap: srcMat?.metalnessMap ?? null,
+        color: srcMat?.color ? srcMat.color.clone() : new THREE.Color(0xffffff),
+        metalness: srcMat?.metalness ?? 0.28,
+        roughness: srcMat?.roughness ?? 0.62,
+        envMapIntensity: 0.95,
+        side: THREE.DoubleSide,
+      });
+      if (mat.map) {
+        mat.map.colorSpace = THREE.SRGBColorSpace;
+        mat.map.anisotropy = 8;
+        mat.map.needsUpdate = true;
+      }
+
+      const geo = mesh.geometry;
+      // Normalize npcyam-v1.glb to canonical ground origin: center X around 0 (-0.045) and place soles at y = 0 (+0.95173)
+      geo.translate(-0.045, 0.95173, 0);
+      bakeGuardSkinAttributes(geo);
+      geo.computeBoundingSphere();
+      found = { geometry: geo, material: mat };
+    });
+
+    cachedGuardAsset = found;
+    onProgress?.(1, 'กำลังโหลดโมเดลทหารยามประจำหมู่บ้าน (npcyam-v1)...');
+    for (const cb of [...guardReadyListeners]) {
+      guardReadyListeners.delete(cb);
+      cb();
+    }
+    return cachedGuardAsset;
+  })().catch((err) => {
+    loadGuardPromise = null;
+    console.warn('Failed to load npcyam-v1.glb:', err);
+    return null;
+  });
+
+  return loadGuardPromise;
+}
 
 const guardLabelTexCache = new Map<string, THREE.CanvasTexture>();
 
@@ -37,45 +310,6 @@ function getGuardLabelTexture(label: string): THREE.CanvasTexture {
   return tex;
 }
 
-function createHeaterShieldGeometry(): THREE.ExtrudeGeometry {
-  const shape = new THREE.Shape();
-  shape.moveTo(0, -0.34);
-  shape.bezierCurveTo(-0.22, -0.22, -0.25, 0.04, -0.23, 0.26);
-  shape.lineTo(0, 0.3);
-  shape.lineTo(0.23, 0.26);
-  shape.bezierCurveTo(0.25, 0.04, 0.22, -0.22, 0, -0.34);
-  shape.closePath();
-
-  return new THREE.ExtrudeGeometry(shape, {
-    depth: 0.036,
-    bevelEnabled: true,
-    bevelThickness: 0.012,
-    bevelSize: 0.012,
-    bevelSegments: 2,
-    curveSegments: 10,
-  });
-}
-
-function createHalberdBladeGeometry(): THREE.ExtrudeGeometry {
-  const blade = new THREE.Shape();
-  blade.moveTo(0, 0.08);
-  blade.quadraticCurveTo(0.22, 0.16, 0.24, 0.0);
-  blade.quadraticCurveTo(0.22, -0.16, 0, -0.09);
-  blade.lineTo(-0.08, -0.04);
-  blade.lineTo(-0.19, -0.09); // dorsal fluke hook
-  blade.lineTo(-0.12, 0.02);
-  blade.lineTo(0, 0.08);
-  blade.closePath();
-
-  return new THREE.ExtrudeGeometry(blade, {
-    depth: 0.016,
-    bevelEnabled: true,
-    bevelThickness: 0.005,
-    bevelSize: 0.005,
-    bevelSegments: 1,
-  });
-}
-
 export class VillageGuard {
   public readonly group = new THREE.Group();
   public readonly position = new THREE.Vector3();
@@ -87,21 +321,13 @@ export class VillageGuard {
   private patrolSpeed: number;
   private yaw = 0;
   private idleScanTimer = 0;
+  private stridePhase: number;
 
-  // Realistic Knight Skeletal Joint Hierarchy
-  private pelvis = new THREE.Group();
-  private waist = new THREE.Group();
-  private chest = new THREE.Group();
-  private head = new THREE.Group();
-  private leftShoulder = new THREE.Group();
-  private leftElbow = new THREE.Group();
-  private rightShoulder = new THREE.Group();
-  private rightElbow = new THREE.Group();
-  private leftHip = new THREE.Group();
-  private leftKnee = new THREE.Group();
-  private rightHip = new THREE.Group();
-  private rightKnee = new THREE.Group();
-  private capePivot = new THREE.Group();
+  private readonly modelHolder = new THREE.Group();
+  private bones: THREE.Bone[] = [];
+  private skeleton: THREE.Skeleton | null = null;
+  private guardMesh: THREE.SkinnedMesh | null = null;
+  private unsubReady: (() => void) | null = null;
   private disposables: Array<{ dispose: () => void }> = [];
 
   constructor(def: GuardSpawnDef, textures: ProceduralTexturePack, seedIndex: number) {
@@ -111,6 +337,7 @@ export class VillageGuard {
     this.basePatrolAngle = (seedIndex * 1.67) % (Math.PI * 2);
     this.patrolAngle = this.basePatrolAngle;
     this.patrolSpeed = (seedIndex % 2 === 0 ? 1 : -1) * (0.28 + (seedIndex % 3) * 0.05);
+    this.stridePhase = seedIndex * 1.35;
 
     const startX = this.homeX + Math.cos(this.patrolAngle) * this.patrolRadius;
     const startZ = this.homeZ + Math.sin(this.patrolAngle) * this.patrolRadius;
@@ -118,320 +345,28 @@ export class VillageGuard {
     this.position.set(startX, startY, startZ);
     this.group.position.copy(this.position);
 
+    this.modelHolder.scale.setScalar(1.06);
+    this.group.add(this.modelHolder);
+
     const track = <T extends { dispose: () => void }>(d: T): T => {
       this.disposables.push(d);
       return d;
     };
 
-    // High-contrast Knight PBR Materials
-    const steelMat = track(
-      new THREE.MeshStandardMaterial({
-        map: textures.armorSteel,
-        color: 0xd8e1ec,
-        roughness: 0.28,
-        metalness: 0.86,
-      }),
-    );
-    const darkMailMat = track(
-      new THREE.MeshStandardMaterial({
-        color: 0x334155,
-        roughness: 0.52,
-        metalness: 0.72,
-      }),
-    );
-    const goldMat = track(
-      new THREE.MeshStandardMaterial({
-        color: 0xeab308,
-        roughness: 0.28,
-        metalness: 0.88,
-      }),
-    );
-    const tunicMat = track(
-      new THREE.MeshStandardMaterial({
-        color: 0x1e40af,
-        roughness: 0.78,
-      }),
-    );
-    const leatherMat = track(
-      new THREE.MeshStandardMaterial({
-        color: 0x452719,
-        roughness: 0.82,
-      }),
-    );
-    const visorGapMat = track(
-      new THREE.MeshStandardMaterial({
-        color: 0x0f172a,
-        roughness: 0.9,
-      }),
-    );
-    const skinMat = track(
-      new THREE.MeshStandardMaterial({
-        color: 0xe4b898,
-        roughness: 0.65,
-      }),
-    );
-    const woodMat = track(
-      new THREE.MeshStandardMaterial({
-        map: textures.barkColor,
-        color: 0x5c3a21,
-        roughness: 0.84,
-      }),
-    );
-    const plumeMat = track(
-      new THREE.MeshStandardMaterial({
-        color: 0xdc2626,
-        roughness: 0.62,
-      }),
-    );
-
-    // Contact Shadow
-    const shadowGeo = track(new THREE.PlaneGeometry(1.2, 1.2));
+    // Contact shadow
+    const shadowGeo = track(new THREE.PlaneGeometry(1.3, 1.3));
     shadowGeo.rotateX(-Math.PI / 2);
     const shadowMat = track(
       new THREE.MeshBasicMaterial({
         map: textures.contactShadow,
         transparent: true,
         depthWrite: false,
-        opacity: 0.5,
+        opacity: 0.52,
       }),
     );
     const shadow = new THREE.Mesh(shadowGeo, shadowMat);
     shadow.position.y = 0.03;
     this.group.add(shadow);
-
-    // 1. Pelvis / Hip Tassets / Royal Surcoat Skirt (center at standing hip height 0.90m)
-    this.pelvis.position.y = 0.90;
-    this.group.add(this.pelvis);
-
-    const pelvisCore = new THREE.Mesh(track(new THREE.CylinderGeometry(0.185, 0.165, 0.18, 12)), darkMailMat);
-    pelvisCore.castShadow = true;
-
-    const belt = new THREE.Mesh(track(new THREE.CylinderGeometry(0.198, 0.2, 0.06, 12)), leatherMat);
-    belt.position.y = 0.07;
-    const beltBuckle = new THREE.Mesh(track(new THREE.BoxGeometry(0.08, 0.075, 0.04)), goldMat);
-    beltBuckle.position.set(0, 0.07, 0.19);
-
-    // Front & Back Royal Blue Tabard Skirts + Side Steel Tassets
-    const frontSkirt = new THREE.Mesh(track(new THREE.BoxGeometry(0.22, 0.3, 0.035)), tunicMat);
-    frontSkirt.position.set(0, -0.1, 0.175);
-    frontSkirt.rotation.x = -0.08;
-    const backSkirt = new THREE.Mesh(track(new THREE.BoxGeometry(0.25, 0.34, 0.035)), tunicMat);
-    backSkirt.position.set(0, -0.11, -0.175);
-    backSkirt.rotation.x = 0.08;
-
-    for (const side of [-1, 1]) {
-      const tasset = new THREE.Mesh(track(new THREE.BoxGeometry(0.045, 0.22, 0.2)), steelMat);
-      tasset.position.set(side * 0.2, -0.08, 0);
-      tasset.rotation.z = side * -0.16;
-      tasset.castShadow = true;
-      this.pelvis.add(tasset);
-    }
-
-    // Side Sword Scabbard on left hip
-    const scabbard = new THREE.Mesh(track(new THREE.BoxGeometry(0.045, 0.56, 0.06)), leatherMat);
-    scabbard.position.set(-0.22, -0.14, -0.06);
-    scabbard.rotation.x = 0.48;
-    scabbard.rotation.z = 0.12;
-    const hilt = new THREE.Mesh(track(new THREE.BoxGeometry(0.14, 0.035, 0.04)), goldMat);
-    hilt.position.set(-0.23, 0.12, 0.08);
-    hilt.rotation.x = 0.48;
-    this.pelvis.add(pelvisCore, belt, beltBuckle, frontSkirt, backSkirt, scabbard, hilt);
-
-    // 2. Articulated Waist -> Sculpted Knight Cuirass Chest & Royal Mantle
-    this.waist.position.y = 0.11;
-    this.pelvis.add(this.waist);
-
-    const abdomen = new THREE.Mesh(track(new THREE.CylinderGeometry(0.185, 0.168, 0.19, 12)), darkMailMat);
-    abdomen.position.y = 0.06;
-    this.waist.add(abdomen);
-
-    this.chest.position.y = 0.14;
-    this.waist.add(this.chest);
-
-    const cuirass = new THREE.Mesh(track(new THREE.CylinderGeometry(0.24, 0.18, 0.38, 12)), steelMat);
-    cuirass.position.y = 0.18;
-    cuirass.scale.set(1.06, 1.0, 0.84);
-    cuirass.castShadow = true;
-
-    const chestTrim = new THREE.Mesh(track(new THREE.BoxGeometry(0.22, 0.32, 0.34)), tunicMat);
-    chestTrim.position.set(0, 0.17, 0.02);
-    const chestCrossV = new THREE.Mesh(track(new THREE.BoxGeometry(0.035, 0.22, 0.02)), goldMat);
-    chestCrossV.position.set(0, 0.2, 0.195);
-    const chestCrossH = new THREE.Mesh(track(new THREE.BoxGeometry(0.14, 0.035, 0.02)), goldMat);
-    chestCrossH.position.set(0, 0.24, 0.195);
-
-    const gorget = new THREE.Mesh(track(new THREE.CylinderGeometry(0.14, 0.185, 0.11, 12)), steelMat);
-    gorget.position.y = 0.39;
-
-    this.capePivot.position.set(0, 0.37, -0.16);
-    const capeMesh = new THREE.Mesh(track(new THREE.BoxGeometry(0.42, 0.68, 0.025)), tunicMat);
-    capeMesh.position.set(0, -0.34, -0.02);
-    capeMesh.rotation.x = 0.12;
-    capeMesh.castShadow = true;
-    this.capePivot.add(capeMesh);
-
-    this.chest.add(cuirass, chestTrim, chestCrossV, chestCrossH, gorget, this.capePivot);
-
-    // 3. Neck & Realistic Knight Barbute Helmet + Aventail + Plume
-    this.head.position.set(0, 0.44, 0);
-    this.chest.add(this.head);
-
-    const aventail = new THREE.Mesh(track(new THREE.CylinderGeometry(0.115, 0.145, 0.12, 12)), darkMailMat);
-    aventail.position.y = 0.04;
-    const faceBase = new THREE.Mesh(track(new THREE.SphereGeometry(0.115, 12, 10)), skinMat);
-    faceBase.position.y = 0.14;
-    const visorShadow = new THREE.Mesh(track(new THREE.BoxGeometry(0.14, 0.08, 0.08)), visorGapMat);
-    visorShadow.position.set(0, 0.145, 0.085);
-
-    // Sculpted Barbute Steel Dome + Swept Rear Neck Guard + Cheek Plates
-    const helmDome = new THREE.Mesh(
-      track(new THREE.SphereGeometry(0.15, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.62)),
-      steelMat,
-    );
-    helmDome.position.y = 0.155;
-    helmDome.castShadow = true;
-
-    const neckTail = new THREE.Mesh(track(new THREE.CylinderGeometry(0.145, 0.175, 0.14, 10, 1, false, Math.PI * 0.55, Math.PI * 0.9)), steelMat);
-    neckTail.position.set(0, 0.09, -0.02);
-
-    for (const side of [-1, 1]) {
-      const cheek = new THREE.Mesh(track(new THREE.BoxGeometry(0.055, 0.13, 0.13)), steelMat);
-      cheek.position.set(side * 0.1, 0.105, 0.045);
-      cheek.rotation.y = side * -0.25;
-      this.head.add(cheek);
-    }
-
-    const browBand = new THREE.Mesh(track(new THREE.CylinderGeometry(0.156, 0.16, 0.032, 14)), goldMat);
-    browBand.position.y = 0.165;
-
-    // Arching Knight Plume Crest
-    const crestHolder = new THREE.Mesh(track(new THREE.BoxGeometry(0.04, 0.06, 0.18)), goldMat);
-    crestHolder.position.set(0, 0.31, -0.02);
-    const plumeBody = new THREE.Mesh(track(new THREE.ConeGeometry(0.058, 0.26, 8)), plumeMat);
-    plumeBody.rotation.x = -0.58;
-    plumeBody.position.set(0, 0.37, -0.1);
-    const plumeTail = new THREE.Mesh(track(new THREE.ConeGeometry(0.045, 0.22, 8)), plumeMat);
-    plumeTail.rotation.x = -1.15;
-    plumeTail.position.set(0, 0.29, -0.21);
-
-    this.head.add(aventail, faceBase, visorShadow, helmDome, neckTail, browBand, crestHolder, plumeBody, plumeTail);
-
-    // 4. Articulated Left Arm (Pauldron -> Upper Arm -> Elbow -> Gauntlet -> Beveled Heater Shield)
-    this.leftShoulder.position.set(-0.27, 0.33, 0);
-    this.chest.add(this.leftShoulder);
-
-    const lPauldron = new THREE.Mesh(track(new THREE.SphereGeometry(0.115, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.65)), steelMat);
-    lPauldron.rotation.z = 0.35;
-    lPauldron.castShadow = true;
-    const lUpperArm = new THREE.Mesh(track(new THREE.CylinderGeometry(0.056, 0.048, 0.25, 8)), darkMailMat);
-    lUpperArm.position.y = -0.13;
-    const lRerebrace = new THREE.Mesh(track(new THREE.CylinderGeometry(0.062, 0.055, 0.16, 8)), steelMat);
-    lRerebrace.position.y = -0.12;
-    this.leftShoulder.add(lPauldron, lUpperArm, lRerebrace);
-
-    this.leftElbow.position.set(0, -0.25, 0);
-    this.leftShoulder.add(this.leftElbow);
-    const lCouter = new THREE.Mesh(track(new THREE.SphereGeometry(0.058, 8, 8)), steelMat);
-    const lVambrace = new THREE.Mesh(track(new THREE.CylinderGeometry(0.054, 0.046, 0.24, 8)), steelMat);
-    lVambrace.position.y = -0.12;
-    const lGauntlet = new THREE.Mesh(track(new THREE.BoxGeometry(0.075, 0.09, 0.08)), steelMat);
-    lGauntlet.position.y = -0.26;
-
-    // Royal Heraldic Heater Shield mounted cleanly on forearm
-    const shieldGroup = new THREE.Group();
-    shieldGroup.position.set(-0.075, -0.12, 0.14);
-    shieldGroup.rotation.y = -0.52;
-    const shieldGeo = track(createHeaterShieldGeometry());
-    const shieldBody = new THREE.Mesh(shieldGeo, tunicMat);
-    shieldBody.castShadow = true;
-    const shieldRim = new THREE.Mesh(shieldGeo, steelMat);
-    shieldRim.scale.set(1.07, 1.05, 0.72);
-    shieldRim.position.z = -0.005;
-    const shieldCrossV = new THREE.Mesh(track(new THREE.BoxGeometry(0.05, 0.44, 0.02)), goldMat);
-    shieldCrossV.position.set(0, 0.0, 0.045);
-    const shieldCrossH = new THREE.Mesh(track(new THREE.BoxGeometry(0.3, 0.05, 0.02)), goldMat);
-    shieldCrossH.position.set(0, 0.08, 0.045);
-    const shieldBoss = new THREE.Mesh(track(new THREE.SphereGeometry(0.055, 10, 8)), goldMat);
-    shieldBoss.position.set(0, 0.08, 0.055);
-    shieldGroup.add(shieldRim, shieldBody, shieldCrossV, shieldCrossH, shieldBoss);
-    this.leftElbow.add(lCouter, lVambrace, lGauntlet, shieldGroup);
-
-    // 5. Articulated Right Arm (Pauldron -> Upper Arm -> Elbow -> Gauntlet -> Detailed Medieval Halberd)
-    this.rightShoulder.position.set(0.27, 0.33, 0);
-    this.chest.add(this.rightShoulder);
-
-    const rPauldron = new THREE.Mesh(track(new THREE.SphereGeometry(0.115, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.65)), steelMat);
-    rPauldron.rotation.z = -0.35;
-    rPauldron.castShadow = true;
-    const rUpperArm = new THREE.Mesh(track(new THREE.CylinderGeometry(0.056, 0.048, 0.25, 8)), darkMailMat);
-    rUpperArm.position.y = -0.13;
-    const rRerebrace = new THREE.Mesh(track(new THREE.CylinderGeometry(0.062, 0.055, 0.16, 8)), steelMat);
-    rRerebrace.position.y = -0.12;
-    this.rightShoulder.add(rPauldron, rUpperArm, rRerebrace);
-
-    this.rightElbow.position.set(0, -0.25, 0);
-    this.rightShoulder.add(this.rightElbow);
-    const rCouter = new THREE.Mesh(track(new THREE.SphereGeometry(0.058, 8, 8)), steelMat);
-    const rVambrace = new THREE.Mesh(track(new THREE.CylinderGeometry(0.054, 0.046, 0.24, 8)), steelMat);
-    rVambrace.position.y = -0.12;
-    const rGauntlet = new THREE.Mesh(track(new THREE.BoxGeometry(0.075, 0.09, 0.08)), steelMat);
-    rGauntlet.position.y = -0.26;
-
-    // Halberd Polearm held cleanly in gauntleted grip
-    const halberd = new THREE.Group();
-    halberd.position.set(0.02, -0.24, 0.06);
-    halberd.rotation.x = 0.26;
-    const shaft = new THREE.Mesh(track(new THREE.CylinderGeometry(0.022, 0.024, 2.08, 8)), woodMat);
-    shaft.position.y = 0.32;
-    shaft.castShadow = true;
-    const buttCap = new THREE.Mesh(track(new THREE.ConeGeometry(0.028, 0.12, 6)), steelMat);
-    buttCap.rotation.x = Math.PI;
-    buttCap.position.y = -0.75;
-    const collar = new THREE.Mesh(track(new THREE.CylinderGeometry(0.034, 0.034, 0.14, 8)), goldMat);
-    collar.position.y = 1.24;
-    const axeBlade = new THREE.Mesh(track(createHalberdBladeGeometry()), steelMat);
-    axeBlade.position.set(0.01, 1.38, -0.01);
-    axeBlade.rotation.y = Math.PI * 0.5;
-    axeBlade.castShadow = true;
-    const topSpike = new THREE.Mesh(track(new THREE.ConeGeometry(0.042, 0.36, 4)), steelMat);
-    topSpike.position.y = 1.62;
-    halberd.add(shaft, buttCap, collar, axeBlade, topSpike);
-    this.rightElbow.add(rCouter, rVambrace, rGauntlet, halberd);
-
-    // 6. Articulated Legs (Hip -> Thigh Cuisse -> Knee Poleyn -> Greave -> Sabaton Boot)
-    const buildLeg = (hipGroup: THREE.Group, kneeGroup: THREE.Group, xOffset: number) => {
-      hipGroup.position.set(xOffset, -0.02, 0);
-      this.pelvis.add(hipGroup);
-
-      const cuisse = new THREE.Mesh(track(new THREE.CylinderGeometry(0.082, 0.066, 0.38, 8)), steelMat);
-      cuisse.position.y = -0.19;
-      cuisse.castShadow = true;
-      hipGroup.add(cuisse);
-
-      kneeGroup.position.set(0, -0.38, 0);
-      hipGroup.add(kneeGroup);
-
-      const poleyn = new THREE.Mesh(track(new THREE.SphereGeometry(0.068, 8, 8)), steelMat);
-      poleyn.position.z = 0.025;
-      const greave = new THREE.Mesh(track(new THREE.CylinderGeometry(0.065, 0.052, 0.4, 8)), steelMat);
-      greave.position.y = -0.21;
-      greave.castShadow = true;
-      const sabaton = new THREE.Mesh(track(new THREE.BoxGeometry(0.11, 0.09, 0.22)), steelMat);
-      sabaton.position.set(0, -0.445, 0.055);
-      sabaton.castShadow = true;
-      const bootRim = new THREE.Mesh(track(new THREE.BoxGeometry(0.115, 0.03, 0.23)), darkMailMat);
-      bootRim.position.set(0, -0.48, 0.055);
-      kneeGroup.add(poleyn, greave, sabaton, bootRim);
-    };
-
-    buildLeg(this.leftHip, this.leftKnee, -0.115);
-    buildLeg(this.rightHip, this.rightKnee, 0.115);
-
-    // Guard Alert Pose Base Angles
-    this.leftShoulder.rotation.set(-0.28, 0, 0.14);
-    this.leftElbow.rotation.set(-0.55, 0.28, 0);
-    this.rightShoulder.rotation.set(-0.32, 0, -0.12);
-    this.rightElbow.rotation.set(-0.62, 0, 0);
 
     // Overhead Guard Tag
     const tagMat = track(
@@ -442,9 +377,85 @@ export class VillageGuard {
       }),
     );
     const tag = new THREE.Sprite(tagMat);
-    tag.position.set(0, 2.38, 0);
+    tag.position.set(0, 2.34, 0);
     tag.scale.set(1.65, 0.42, 1);
     this.group.add(tag);
+
+    if (cachedGuardAsset) {
+      this.attachGuardRig(cachedGuardAsset);
+    } else {
+      void preloadVillageGuardModel();
+      this.unsubReady = onVillageGuardModelReady(() => {
+        if (cachedGuardAsset) this.attachGuardRig(cachedGuardAsset);
+      });
+    }
+  }
+
+  private attachGuardRig(asset: CachedGuardAsset): void {
+    if (this.guardMesh) return;
+
+    const bones = Array.from({ length: 17 }, () => new THREE.Bone());
+    // Pivots matched precisely to centered npcyam-v1.glb anatomy
+    bones[BONE_PELVIS].position.set(0, 0.91, 0);
+    bones[BONE_WAIST].position.set(0, 0.14, 0);
+    bones[BONE_CHEST].position.set(0, 0.20, 0);
+    bones[BONE_NECK].position.set(0, 0.28, 0);
+    bones[BONE_HEAD].position.set(0, 0.11, 0);
+
+    bones[BONE_L_SHOULDER].position.set(-0.28, 0.21, 0.03);
+    bones[BONE_L_ELBOW].position.set(0.04, -0.27, -0.06);
+    bones[BONE_L_WRIST].position.set(0.06, -0.34, 0.02);
+
+    bones[BONE_R_SHOULDER].position.set(0.21, 0.21, -0.01);
+    bones[BONE_R_ELBOW].position.set(0.08, -0.27, 0.04);
+    bones[BONE_R_WRIST].position.set(-0.06, -0.34, 0.05);
+
+    bones[BONE_L_HIP].position.set(-0.15, -0.02, 0.0);
+    bones[BONE_L_KNEE].position.set(0, -0.43, -0.03);
+    bones[BONE_L_ANKLE].position.set(0, -0.39, 0.01);
+
+    bones[BONE_R_HIP].position.set(0.16, -0.02, 0.06);
+    bones[BONE_R_KNEE].position.set(0, -0.43, -0.04);
+    bones[BONE_R_ANKLE].position.set(0, -0.39, 0.03);
+
+    this.modelHolder.add(bones[BONE_PELVIS]);
+    bones[BONE_PELVIS].add(bones[BONE_WAIST]);
+    bones[BONE_WAIST].add(bones[BONE_CHEST]);
+    bones[BONE_CHEST].add(bones[BONE_NECK]);
+    bones[BONE_NECK].add(bones[BONE_HEAD]);
+
+    bones[BONE_CHEST].add(bones[BONE_L_SHOULDER]);
+    bones[BONE_L_SHOULDER].add(bones[BONE_L_ELBOW]);
+    bones[BONE_L_ELBOW].add(bones[BONE_L_WRIST]);
+
+    bones[BONE_CHEST].add(bones[BONE_R_SHOULDER]);
+    bones[BONE_R_SHOULDER].add(bones[BONE_R_ELBOW]);
+    bones[BONE_R_ELBOW].add(bones[BONE_R_WRIST]);
+
+    bones[BONE_PELVIS].add(bones[BONE_L_HIP]);
+    bones[BONE_L_HIP].add(bones[BONE_L_KNEE]);
+    bones[BONE_L_KNEE].add(bones[BONE_L_ANKLE]);
+
+    bones[BONE_PELVIS].add(bones[BONE_R_HIP]);
+    bones[BONE_R_HIP].add(bones[BONE_R_KNEE]);
+    bones[BONE_R_KNEE].add(bones[BONE_R_ANKLE]);
+
+    this.modelHolder.updateMatrixWorld(true);
+    const skeleton = new THREE.Skeleton(bones);
+    skeleton.calculateInverses();
+
+    const mat = asset.material.clone();
+    const sm = new THREE.SkinnedMesh(asset.geometry, mat);
+    sm.castShadow = true;
+    sm.receiveShadow = true;
+    sm.frustumCulled = false;
+    sm.bind(skeleton, new THREE.Matrix4());
+
+    this.modelHolder.add(sm);
+    this.bones = bones;
+    this.skeleton = skeleton;
+    this.guardMesh = sm;
+    this.disposables.push(mat, skeleton);
   }
 
   public update(
@@ -460,6 +471,10 @@ export class VillageGuard {
       this.patrolAngle += this.patrolSpeed * dt;
       this.idleScanTimer += dt;
     }
+
+    const prevX = this.position.x;
+    const prevZ = this.position.z;
+
     const targetX = this.homeX + Math.cos(this.patrolAngle) * this.patrolRadius;
     const targetZ = this.homeZ + Math.sin(this.patrolAngle) * this.patrolRadius;
 
@@ -467,7 +482,7 @@ export class VillageGuard {
     const dz = targetZ - this.position.z;
     const dist = Math.hypot(dx, dz);
     if (dist > 0.002) {
-      const moveSpeed = 2.1;
+      const moveSpeed = 2.05;
       const step = Math.min(dist, moveSpeed * dt);
       this.position.x += (dx / dist) * step;
       this.position.z += (dz / dist) * step;
@@ -487,35 +502,52 @@ export class VillageGuard {
       }
     }
 
+    const movedDist = Math.hypot(this.position.x - prevX, this.position.z - prevZ);
+    // Advance walk phase strictly proportional to ground distance covered (zero foot sliding)
+    this.stridePhase += movedDist * 3.15;
+
     this.position.y = getSurfaceHeight(this.position.x, this.position.z, this.position.y);
     this.group.position.copy(this.position);
     this.group.rotation.y = this.yaw;
 
-    // Articulated Multi-Joint Knight Patrol Gait
-    const walkCycle = Math.abs(this.patrolAngle) * 10.5;
-    const stride = Math.sin(walkCycle);
-    const liftL = Math.max(0, -Math.cos(walkCycle));
-    const liftR = Math.max(0, Math.cos(walkCycle));
+    if (this.bones.length === 17) {
+      const stride = Math.sin(this.stridePhase);
+      const swingL = Math.max(0, -Math.cos(this.stridePhase));
+      const swingR = Math.max(0, Math.cos(this.stridePhase));
 
-    this.leftHip.rotation.x = stride * 0.44;
-    this.leftKnee.rotation.x = liftL * 0.56 + 0.06;
-    this.rightHip.rotation.x = -stride * 0.44;
-    this.rightKnee.rotation.x = liftR * 0.56 + 0.06;
+      // Compensate npcyam-v1's slight natural right-foot-forward stance so both legs step smoothly
+      this.bones[BONE_L_HIP].rotation.x = stride * 0.34 - 0.07;
+      this.bones[BONE_L_KNEE].rotation.x = swingL * 0.46 + 0.05;
+      this.bones[BONE_L_ANKLE].rotation.x = -stride * 0.14 - swingL * 0.12;
 
-    // Subtle counter-twist in waist/chest, shield brace & halberd cadence
-    this.waist.rotation.y = -stride * 0.07;
-    this.chest.rotation.x = 0.04;
-    this.leftShoulder.rotation.x = -0.3 - stride * 0.22;
-    this.leftElbow.rotation.x = -0.58 - liftR * 0.1;
-    this.rightShoulder.rotation.x = -0.34 + stride * 0.16;
-    this.rightElbow.rotation.x = -0.62 - liftL * 0.08;
-    this.capePivot.rotation.x = 0.12 + Math.abs(stride) * 0.14;
-    this.head.rotation.y = Math.sin(this.idleScanTimer * 0.9) * 0.18;
+      this.bones[BONE_R_HIP].rotation.x = -stride * 0.34 + 0.07;
+      this.bones[BONE_R_KNEE].rotation.x = swingR * 0.46 + 0.05;
+      this.bones[BONE_R_ANKLE].rotation.x = stride * 0.14 - swingR * 0.12;
 
-    this.pelvis.position.y = 0.895 + Math.abs(Math.cos(walkCycle)) * 0.032;
+      // Subtle vertical bounce on double-support + natural hip/spine counter-rotation
+      this.bones[BONE_PELVIS].position.y = 0.905 + Math.abs(Math.cos(this.stridePhase)) * 0.020;
+      this.bones[BONE_PELVIS].rotation.y = stride * 0.05;
+      this.bones[BONE_WAIST].rotation.y = -stride * 0.06;
+      this.bones[BONE_CHEST].rotation.x = 0.03;
+
+      // Left arm keeps halberd steady & upright with soft rhythmic cadence
+      this.bones[BONE_L_SHOULDER].rotation.x = -stride * 0.08 - 0.04;
+      this.bones[BONE_L_ELBOW].rotation.x = -swingR * 0.05;
+      this.bones[BONE_L_WRIST].rotation.x = stride * 0.04;
+
+      // Right arm swings smoothly counter to right leg
+      this.bones[BONE_R_SHOULDER].rotation.x = stride * 0.24;
+      this.bones[BONE_R_ELBOW].rotation.x = -0.14 - swingL * 0.10;
+      this.bones[BONE_R_WRIST].rotation.x = 0;
+
+      this.bones[BONE_HEAD].rotation.y = Math.sin(this.idleScanTimer * 0.85) * 0.14;
+      this.modelHolder.updateMatrixWorld(true);
+    }
   }
 
   public dispose(): void {
+    this.unsubReady?.();
+    this.unsubReady = null;
     for (let i = 0; i < this.disposables.length; i++) {
       this.disposables[i].dispose();
     }

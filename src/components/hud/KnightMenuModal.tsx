@@ -5,20 +5,24 @@ import {
   type BagItemId,
   computeKnightRank,
   type InventoryState,
+  makeFullSetBagItemId,
   makeGearPieceItemId,
+  PIECE_SLOT_LABEL_TH,
+  SHOP_EQUIPMENT_TIERS,
 } from '../../game/inventory';
 import {
   ARMOR_SET_DEFS,
   ARMOR_SET_ORDER,
   type ArmorSetTier,
   GEAR_PIECE_ORDER,
+  type GearPieceSlot,
 } from '../../game/progression';
 import type { WeaponMode } from '../../game/character';
 import type { SkillKitId, SkillSlot } from '../../game/skills';
 import { BagItemIcon } from './BagItemIcon';
 import { OrnateModalFrame } from './OrnateModalFrame';
 
-export type KnightMenuTab = 'skills' | 'quests' | 'shop' | 'rank';
+export type KnightMenuTab = 'skills' | 'quests' | 'shop' | 'npc_shop' | 'rank';
 
 interface SkillMeta {
   slot: SkillSlot;
@@ -82,7 +86,8 @@ export interface KnightMenuModalProps {
   isDivine: boolean;
   onClose: () => void;
   onOpenBag: () => void;
-  onBuyItem: (itemId: 'hp_potion' | 'divine_elixir') => boolean;
+  onBuyItem: (itemId: 'hp_potion' | 'divine_elixir' | 'warp_scroll' | 'mining_gloves') => boolean;
+  onBuyGear: (tier: ArmorSetTier, target: GearPieceSlot | 'full_set') => { ok: boolean; message: string };
   onSellItem: (itemId: BagItemId, sellAll?: boolean) => boolean;
 }
 
@@ -96,16 +101,18 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
   playerMaxHp,
   monstersSlain,
   bossesSlain,
-  manaHits,
+  manaHits: _manaHits,
   highestDamage,
   skillKit,
   isDivine,
   onClose,
   onOpenBag,
   onBuyItem,
+  onBuyGear,
   onSellItem,
 }) => {
   const [tab, setTab] = useState<KnightMenuTab>(initialTab);
+  const [shopCategory, setShopCategory] = useState<'items' | 'equipment'>('items');
   const [shopMsg, setShopMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -136,15 +143,23 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
   const tabMeta: Array<{ id: KnightMenuTab; label: string; iconSrc: string }> = [
     { id: 'skills', label: 'คัมภีร์สกิล', iconSrc: '/ui/menu-skills.webp' },
     { id: 'quests', label: 'ภารกิจ', iconSrc: '/ui/menu-quests.webp' },
-    { id: 'shop', label: 'ร้านค้าอัศวิน', iconSrc: '/ui/menu-shop.webp' },
+    { id: 'shop', label: 'ร้านค้า Cash', iconSrc: '/ui/menu-shop.webp' },
     { id: 'rank', label: 'เกียรติยศ', iconSrc: '/ui/menu-rank.webp' },
   ];
 
-  const activeTitle = tabMeta.find((t) => t.id === tab)?.label ?? 'เมนูอัศวิน';
+  const activeTitle =
+    tab === 'npc_shop'
+      ? 'ร้านขายของจิปาถะ'
+      : (tabMeta.find((t) => t.id === tab)?.label ?? 'เมนูอัศวิน');
 
   const quests = [
     { title: 'นักล่าอสูรฝึกหัด', current: monstersSlain, target: 15, reward: 'โบนัสทองคำ + ความชำนาญ' },
-    { title: 'ผู้พิทักษ์คริสตัลมานา', current: manaHits, target: 25, reward: 'ผลึกอัญมณีเวทมนตร์ +60 EXP/ชิ้น' },
+    {
+      title: 'นักรบผู้พิชิตดินแดน',
+      current: bossesSlain * 5 + Math.floor(monstersSlain / 5),
+      target: 25,
+      reward: 'ผลึกอัญมณีเวทมนตร์ & ยาเสริมพลัง',
+    },
     { title: 'ผู้ปราบบอสแห่งแดนปีศาจ', current: bossesSlain, target: 3, reward: 'แก่นวิญญาณบอส & ยาเซราฟิม' },
     { title: 'เส้นทางสู่ยอดอัศวิน', current: playerLevel, target: 20, reward: 'ปลดล็อกสมรภูมิระดับสูง' },
   ];
@@ -295,10 +310,19 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
                   <div className="grid gap-1.5 sm:grid-cols-2">
                     {([
                       { id: 'hp_potion', count: inventory.hpPotions },
+                      { id: 'warp_scroll', count: inventory.warpScrolls },
                       { id: 'exp_potion', count: inventory.expPotions },
                       { id: 'ancient_key', count: inventory.ancientKeys },
                       { id: 'mana_shard', count: inventory.manaShards },
                       { id: 'magic_scroll', count: inventory.magicScrolls },
+                      { id: 'crystal_seal', count: inventory.crystalSeals },
+                      { id: 'upgrade_stone_normal', count: inventory.upgradeStonesNormal },
+                      { id: 'upgrade_stone_high', count: inventory.upgradeStonesHigh },
+                      { id: 'upgrade_stone_super', count: inventory.upgradeStonesSuper },
+                      {
+                        id: 'mining_gloves',
+                        count: inventory.miningGloves + (inventory.miningGloveDurability > 0 ? 1 : 0),
+                      },
                     ] as const).map(({ id, count }) => {
                       const def = BAG_ITEM_DEFS[id];
                       return (
@@ -331,12 +355,12 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
                 <div className="rounded-md border border-sky-400/30 bg-stone-950/82 p-2.5">
                   <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-extrabold text-sky-200">
                     <Shield className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
-                    <span>ทำเนียบชุดเกราะอัศวิน (เรทดรอป 1.5%)</span>
+                    <span>ทำเนียบชุดเกราะอัศวิน Lv.1 – Lv.50 (ดรอป 1% +1 ถึง +3)</span>
                   </div>
                   <div className="grid gap-1.5 sm:grid-cols-3">
                     {ARMOR_SET_ORDER.map((tier) => {
                       const def = ARMOR_SET_DEFS[tier];
-                      const itemId = tier === 'starter' ? 'set_starter' : tier === 'kings1' ? 'set_kings1' : 'set_kings2';
+                      const itemId = makeFullSetBagItemId(tier);
                       const active = equippedSet === tier;
                       return (
                         <div
@@ -366,13 +390,38 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
               </div>
             )}
 
-            {/* Tab 3: Merchant Stall Shop */}
+            {/* Tab 3: Cash Shop (Empty Window for Now) */}
             {tab === 'shop' && (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-400/40 bg-stone-950/85 px-3 py-2">
+                  <span className="flex items-center gap-1.5 font-extrabold text-emerald-200">
+                    <ShoppingBag className="h-4 w-4 text-emerald-300" aria-hidden="true" />
+                    <span>ร้านค้า Cash</span>
+                  </span>
+                  <span className="font-display text-sm font-extrabold tabular-nums text-emerald-300">
+                    0 Cash
+                  </span>
+                </div>
+
+                <div className="flex min-h-[220px] flex-col items-center justify-center rounded-lg border border-dashed border-amber-500/35 bg-stone-950/75 px-6 py-10 text-center">
+                  <ShoppingBag className="mb-3 h-10 w-10 text-emerald-300/60" aria-hidden="true" />
+                  <div className="font-display text-sm font-extrabold text-amber-100">
+                    ร้านค้า Cash · ยังไม่มีสินค้าวางจำหน่ายในขณะนี้
+                  </div>
+                  <p className="mt-1.5 max-w-sm text-[11px] leading-relaxed text-amber-100/70">
+                    หน้าต่างร้านค้า Cash เปิดรอการอัปเดตสินค้าพิเศษในอนาคต (สำหรับยาฟื้นพลัง ใบวาร์ป และชุดเกราะ Lv.1–30 สามารถซื้อขายได้ที่ NPC ร้านขายของจิปาถะภายในหมู่บ้าน)
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* Tab 3B: Village General Store NPC (2 Categories: Items & Equipment Lv.1-30) */}
+            {tab === 'npc_shop' && (
               <div className="space-y-2.5">
-                <div className="flex items-center justify-between rounded-md border border-amber-400/40 bg-stone-950/85 px-3 py-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-400/40 bg-stone-950/85 px-3 py-2">
                   <span className="flex items-center gap-1.5 font-extrabold text-amber-200">
                     <ShoppingBag className="h-4 w-4 text-amber-300" aria-hidden="true" />
-                    <span>ร้านค้าเสบียงอัศวิน</span>
+                    <span>ร้านขายของจิปาถะ &amp; ยุทโธปกรณ์</span>
                   </span>
                   <span className="flex items-center gap-1.5 font-display text-sm font-extrabold tabular-nums text-amber-300">
                     <img
@@ -385,168 +434,338 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
                   </span>
                 </div>
 
+                {/* Shop Category Sub-Tabs */}
+                <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-amber-500/25 bg-stone-950/80 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setShopCategory('items')}
+                    className={`knight-btn inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-[11px] font-extrabold transition-all ${
+                      shopCategory === 'items'
+                        ? 'border border-amber-300/80 bg-amber-900/60 text-amber-100'
+                        : 'border border-transparent bg-stone-900/65 text-amber-200/75 hover:text-amber-100'
+                    }`}
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+                    <span>หมวดไอเทม (ยา · ใบวาร์ป · ขุดแร่)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShopCategory('equipment')}
+                    className={`knight-btn inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-[11px] font-extrabold transition-all ${
+                      shopCategory === 'equipment'
+                        ? 'border border-sky-300/80 bg-sky-900/60 text-sky-100'
+                        : 'border border-transparent bg-stone-900/65 text-amber-200/75 hover:text-amber-100'
+                    }`}
+                  >
+                    <Shield className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
+                    <span>หมวดอุปกรณ์ (ชุดเกราะ &amp; อาวุธ Lv.1–30)</span>
+                  </button>
+                </div>
+
                 {shopMsg && (
                   <div className="rounded border border-emerald-400/50 bg-emerald-950/75 px-3 py-1.5 text-center text-[11px] font-bold text-emerald-200">
                     {shopMsg}
                   </div>
                 )}
 
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {(['hp_potion', 'divine_elixir'] as const).map((id) => {
-                    const def = BAG_ITEM_DEFS[id];
-                    const price = def.buyGold ?? 99;
-                    const count = id === 'hp_potion' ? inventory.hpPotions : inventory.divineElixirs;
-                    const canBuy = inventory.gold >= price;
-                    return (
-                      <div
-                        key={id}
-                        className="flex items-center justify-between gap-2 rounded-md border border-amber-500/35 bg-stone-950/80 p-2.5"
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <div className="h-10 w-10 shrink-0 rounded border border-amber-400/40 bg-stone-900 p-1">
-                            <BagItemIcon itemId={id} />
-                          </div>
-                          <div className="min-w-0">
-                            <div className="truncate font-extrabold text-amber-200">{def.nameTh}</div>
-                            <div className="text-[10.5px] text-amber-100/75">
-                              {def.shortEffect} · มีอยู่ x{count}
+                {shopCategory === 'items' && (
+                  <>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {(['hp_potion', 'divine_elixir', 'warp_scroll', 'mining_gloves'] as const).map((id) => {
+                        const def = BAG_ITEM_DEFS[id];
+                        const price = def.buyGold ?? 99;
+                        const count =
+                          id === 'hp_potion'
+                            ? inventory.hpPotions
+                            : id === 'divine_elixir'
+                              ? inventory.divineElixirs
+                              : id === 'warp_scroll'
+                                ? inventory.warpScrolls
+                                : inventory.miningGloves + (inventory.miningGloveDurability > 0 ? 1 : 0);
+                        const canBuy = inventory.gold >= price;
+                        return (
+                          <div
+                            key={id}
+                            className={`flex items-center justify-between gap-2 rounded-md border bg-stone-950/80 p-2.5 ${
+                              id === 'mining_gloves' || id === 'warp_scroll'
+                                ? 'border-sky-400/45'
+                                : 'border-amber-500/35'
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <div className="h-10 w-10 shrink-0 rounded border border-amber-400/40 bg-stone-900 p-1">
+                                <BagItemIcon itemId={id} />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="truncate font-extrabold text-amber-200">{def.nameTh}</div>
+                                <div className="text-[10.5px] text-amber-100/75">
+                                  {def.shortEffect} · มีอยู่ x{count}
+                                  {id === 'mining_gloves' && inventory.miningGloveDurability > 0 && (
+                                    <span className="ml-1.5 font-bold text-sky-300">
+                                      (กำลังสวม {inventory.miningGloveDurability}/100)
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
                             </div>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={!canBuy}
-                          onClick={() => {
-                            const ok = onBuyItem(id);
-                            notifyShop(ok ? `ซื้อ ${def.nameTh} สำเร็จ (-${price} ทอง)` : 'เหรียญทองไม่เพียงพอ');
-                          }}
-                          className="knight-btn shrink-0 whitespace-nowrap rounded border border-amber-300/75 bg-amber-800/80 px-2.5 py-1.5 text-[11px] font-extrabold text-amber-100 hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
-                        >
-                          ซื้อ {price}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Sell Loot Trophies for Gold */}
-                <div className="rounded-md border border-amber-500/25 bg-stone-950/75 p-2.5">
-                  <div className="mb-2 text-[11px] font-extrabold text-amber-200/90">รับซื้อของดรอปจากสนามรบ</div>
-                  <div className="grid gap-1.5">
-                    {(['exp_potion', 'ancient_key', 'mana_shard', 'magic_scroll', 'beast_trophy', 'boss_core', 'set_starter', 'set_kings1', 'set_kings2'] as const).map((id) => {
-                      const def = BAG_ITEM_DEFS[id];
-                      const isSet = id === 'set_starter' || id === 'set_kings1' || id === 'set_kings2';
-                      const count =
-                        id === 'exp_potion'
-                          ? inventory.expPotions
-                          : id === 'ancient_key'
-                            ? inventory.ancientKeys
-                            : id === 'mana_shard'
-                              ? inventory.manaShards
-                              : id === 'magic_scroll'
-                                ? inventory.magicScrolls
-                                : id === 'beast_trophy'
-                                  ? inventory.beastTrophies
-                                  : id === 'boss_core'
-                                    ? inventory.bossCores
-                                    : id === 'set_starter'
-                                      ? inventory.starterSets
-                                      : id === 'set_kings1'
-                                        ? inventory.kings1Sets
-                                        : inventory.kings2Sets;
-                      if (isSet && count <= 1) return null;
-                      const sellableCount = isSet ? count - 1 : count;
-                      const sellPrice = def.sellGold ?? 10;
-                      return (
-                        <div
-                          key={id}
-                          className="flex items-center justify-between gap-2 rounded border border-amber-500/20 bg-stone-900/75 px-2.5 py-1.5"
-                        >
-                          <div className="flex min-w-0 items-center gap-2">
-                            <div className="h-7 w-7 shrink-0">
-                              <BagItemIcon itemId={id} />
-                            </div>
-                            <div className="min-w-0 truncate font-bold text-amber-100">
-                              {def.nameTh}{' '}
-                              <span className="text-[10.5px] tabular-nums text-amber-300/85">
-                                ({isSet ? `ซ้ำ ${sellableCount}` : `x${count}`})
-                              </span>
-                            </div>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
                             <button
                               type="button"
-                              disabled={sellableCount <= 0}
+                              disabled={!canBuy}
                               onClick={() => {
-                                if (onSellItem(id, false)) {
-                                  notifyShop(`ขาย ${def.nameTh} 1 ชุด/ชิ้น (+${sellPrice} ทอง)`);
-                                }
+                                const ok = onBuyItem(id);
+                                notifyShop(ok ? `ซื้อ ${def.nameTh} สำเร็จ (-${price} ทอง)` : 'เหรียญทองไม่เพียงพอ');
                               }}
-                              className="knight-btn whitespace-nowrap rounded border border-emerald-400/50 bg-emerald-950/80 px-2 py-1 text-[10.5px] font-bold text-emerald-200 disabled:opacity-35"
+                              className="knight-btn shrink-0 whitespace-nowrap rounded border border-amber-300/75 bg-amber-800/80 px-2.5 py-1.5 text-[11px] font-extrabold text-amber-100 hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
                             >
-                              ขาย 1 (+{sellPrice})
+                              ซื้อ {price.toLocaleString()}
                             </button>
-                            {sellableCount > 1 && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const total = sellableCount * sellPrice;
-                                  if (onSellItem(id, true)) {
-                                    notifyShop(`ขาย ${sellableCount} ชิ้น (+${total} ทอง)`);
-                                  }
-                                }}
-                                className="knight-btn whitespace-nowrap rounded border border-amber-400/50 bg-amber-950/80 px-2 py-1 text-[10.5px] font-bold text-amber-200"
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Sell Loot Trophies for Gold */}
+                    <div className="rounded-md border border-amber-500/25 bg-stone-950/75 p-2.5">
+                      <div className="mb-2 text-[11px] font-extrabold text-amber-200/90">รับซื้อของดรอปและอุปกรณ์ซ้ำจากสนามรบ</div>
+                      <div className="grid gap-1.5">
+                        {(['exp_potion', 'ancient_key', 'mana_shard', 'magic_scroll', 'beast_trophy', 'boss_core'] as const).map((id) => {
+                          const def = BAG_ITEM_DEFS[id];
+                          const count =
+                            id === 'exp_potion'
+                              ? inventory.expPotions
+                              : id === 'ancient_key'
+                                ? inventory.ancientKeys
+                                : id === 'mana_shard'
+                                  ? inventory.manaShards
+                                  : id === 'magic_scroll'
+                                    ? inventory.magicScrolls
+                                    : id === 'beast_trophy'
+                                      ? inventory.beastTrophies
+                                      : inventory.bossCores;
+                          const sellPrice = def.sellGold ?? 10;
+                          return (
+                            <div
+                              key={id}
+                              className="flex items-center justify-between gap-2 rounded border border-amber-500/20 bg-stone-900/75 px-2.5 py-1.5"
+                            >
+                              <div className="flex min-w-0 items-center gap-2">
+                                <div className="h-7 w-7 shrink-0">
+                                  <BagItemIcon itemId={id} />
+                                </div>
+                                <div className="min-w-0 truncate font-bold text-amber-100">
+                                  {def.nameTh}{' '}
+                                  <span className="text-[10.5px] tabular-nums text-amber-300/85">
+                                    (x{count})
+                                  </span>
+                                </div>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={count <= 0}
+                                  onClick={() => {
+                                    if (onSellItem(id, false)) {
+                                      notifyShop(`ขาย ${def.nameTh} 1 ชิ้น (+${sellPrice} ทอง)`);
+                                    }
+                                  }}
+                                  className="knight-btn whitespace-nowrap rounded border border-emerald-400/50 bg-emerald-950/80 px-2 py-1 text-[10.5px] font-bold text-emerald-200 disabled:opacity-35"
+                                >
+                                  ขาย 1 (+{sellPrice})
+                                </button>
+                                {count > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const total = count * sellPrice;
+                                      if (onSellItem(id, true)) {
+                                        notifyShop(`ขาย ${count} ชิ้น (+${total} ทอง)`);
+                                      }
+                                    }}
+                                    className="knight-btn whitespace-nowrap rounded border border-amber-400/50 bg-amber-950/80 px-2 py-1 text-[10.5px] font-bold text-amber-200"
+                                  >
+                                    ทั้งหมด
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                        {[...ARMOR_SET_ORDER].reverse().map((tier) => {
+                          const id = makeFullSetBagItemId(tier);
+                          const def = BAG_ITEM_DEFS[id];
+                          const count = inventory.setCounts?.[tier] ?? 0;
+                          const minKeep = tier === 'lv1' ? 1 : 0;
+                          if (count <= minKeep) return null;
+                          const sellableCount = count - minKeep;
+                          const sellPrice = def.sellGold ?? 100;
+                          return (
+                            <div
+                              key={id}
+                              className="flex items-center justify-between gap-2 rounded border border-amber-500/20 bg-stone-900/75 px-2.5 py-1.5"
+                            >
+                              <div className="flex min-w-0 items-center gap-2">
+                                <div className="h-7 w-7 shrink-0">
+                                  <BagItemIcon itemId={id} />
+                                </div>
+                                <div className="min-w-0 truncate font-bold text-amber-100">
+                                  {def.nameTh}{' '}
+                                  <span className="text-[10.5px] tabular-nums text-amber-300/85">
+                                    (ขายได้ {sellableCount})
+                                  </span>
+                                </div>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (onSellItem(id, false)) {
+                                      notifyShop(`ขาย ${def.nameTh} 1 ชุด (+${sellPrice} ทอง)`);
+                                    }
+                                  }}
+                                  className="knight-btn whitespace-nowrap rounded border border-emerald-400/50 bg-emerald-950/80 px-2 py-1 text-[10.5px] font-bold text-emerald-200"
+                                >
+                                  ขาย 1 (+{sellPrice})
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                        {[...ARMOR_SET_ORDER].reverse().flatMap((tier) =>
+                          GEAR_PIECE_ORDER.map((piece) => {
+                            const cnt = inventory.pieceCounts?.[tier]?.[piece] ?? 0;
+                            if (cnt <= 1) return null;
+                            const pieceItemId = makeGearPieceItemId(tier, piece);
+                            const def = BAG_ITEM_DEFS[pieceItemId];
+                            const sellable = cnt - 1;
+                            const sellPrice = def.sellGold ?? 25;
+                            return (
+                              <div
+                                key={pieceItemId}
+                                className="flex items-center justify-between gap-2 rounded border border-amber-500/20 bg-stone-900/75 px-2.5 py-1.5"
                               >
-                                ทั้งหมด
-                              </button>
-                            )}
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <div className="h-7 w-7 shrink-0">
+                                    <BagItemIcon itemId={pieceItemId} />
+                                  </div>
+                                  <div className="min-w-0 truncate font-bold text-amber-100">
+                                    {def.nameTh}{' '}
+                                    <span className="text-[10.5px] tabular-nums text-amber-300/85">
+                                      (ซ้ำ {sellable})
+                                    </span>
+                                  </div>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (onSellItem(pieceItemId, false)) {
+                                        notifyShop(`ขาย ${def.nameTh} 1 ชิ้น (+${sellPrice} ทอง)`);
+                                      }
+                                    }}
+                                    className="knight-btn whitespace-nowrap rounded border border-emerald-400/50 bg-emerald-950/80 px-2 py-1 text-[10.5px] font-bold text-emerald-200"
+                                  >
+                                    ขาย 1 (+{sellPrice})
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          }),
+                        )}
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {shopCategory === 'equipment' && (
+                  <div className="space-y-2.5">
+                    {SHOP_EQUIPMENT_TIERS.map((tier) => {
+                      const setDef = ARMOR_SET_DEFS[tier];
+                      const fullSetId = makeFullSetBagItemId(tier);
+                      const fullSetDef = BAG_ITEM_DEFS[fullSetId];
+                      const fullPrice = fullSetDef.buyGold ?? 9999;
+                      const fullOwned = inventory.setCounts?.[tier] ?? 0;
+                      const canBuyFull = inventory.gold >= fullPrice;
+
+                      return (
+                        <div
+                          key={tier}
+                          className="rounded-md border border-amber-500/30 bg-stone-950/85 p-2.5"
+                        >
+                          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/20 pb-2">
+                            <div className="flex items-center gap-2">
+                              <div className="h-9 w-9 shrink-0 rounded border border-amber-400/45 bg-stone-900 p-0.5">
+                                <BagItemIcon itemId={fullSetId} />
+                              </div>
+                              <div>
+                                <div
+                                  className="font-display text-xs font-black"
+                                  style={{ color: setDef.accentColor }}
+                                >
+                                  {setDef.nameTh}
+                                </div>
+                                <div className="text-[10px] text-amber-100/75">
+                                  {fullSetDef.shortEffect} · มีแพ็คชุด x{fullOwned}
+                                </div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={!canBuyFull}
+                              onClick={() => {
+                                const res = onBuyGear(tier, 'full_set');
+                                notifyShop(res.message);
+                              }}
+                              className="knight-btn shrink-0 whitespace-nowrap rounded border border-amber-300/80 bg-gradient-to-b from-amber-700 to-amber-900 px-3 py-1.5 text-[10.5px] font-extrabold text-amber-50 hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+                            >
+                              ซื้อทั้งชุด ({fullPrice.toLocaleString()} G)
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                            {GEAR_PIECE_ORDER.map((piece) => {
+                              const pieceId = makeGearPieceItemId(tier, piece);
+                              const pieceDef = BAG_ITEM_DEFS[pieceId];
+                              const price = pieceDef.buyGold ?? 9999;
+                              const owned = inventory.pieceCounts?.[tier]?.[piece] ?? 0;
+                              const canBuyPiece = inventory.gold >= price;
+                              return (
+                                <div
+                                  key={pieceId}
+                                  className="flex flex-col justify-between gap-1 rounded border border-amber-500/25 bg-stone-900/75 p-1.5"
+                                >
+                                  <div className="flex items-center gap-1.5">
+                                    <div className="h-7 w-7 shrink-0 rounded border border-amber-500/30 bg-stone-950 p-0.5">
+                                      <BagItemIcon itemId={pieceId} />
+                                    </div>
+                                    <div className="min-w-0">
+                                      <div className="truncate text-[10px] font-extrabold text-amber-100">
+                                        {PIECE_SLOT_LABEL_TH[piece]}
+                                      </div>
+                                      <div className="text-[9px] text-amber-200/75">
+                                        มี x{owned}
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={!canBuyPiece}
+                                    onClick={() => {
+                                      const res = onBuyGear(tier, piece);
+                                      notifyShop(res.message);
+                                    }}
+                                    className="knight-btn w-full rounded border border-sky-400/55 bg-sky-950/80 px-1.5 py-1 text-[10px] font-bold text-sky-100 hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
+                                  >
+                                    ซื้อ {price.toLocaleString()} G
+                                  </button>
+                                </div>
+                              );
+                            })}
                           </div>
                         </div>
                       );
                     })}
-                    {(['kings2', 'kings1', 'starter'] as const).flatMap((tier) =>
-                      GEAR_PIECE_ORDER.map((piece) => {
-                        const cnt = inventory.pieceCounts?.[tier]?.[piece] ?? 0;
-                        if (cnt <= 1) return null;
-                        const pieceItemId = makeGearPieceItemId(tier, piece);
-                        const def = BAG_ITEM_DEFS[pieceItemId];
-                        const sellable = cnt - 1;
-                        const sellPrice = def.sellGold ?? 25;
-                        return (
-                          <div
-                            key={pieceItemId}
-                            className="flex items-center justify-between gap-2 rounded border border-amber-500/20 bg-stone-900/75 px-2.5 py-1.5"
-                          >
-                            <div className="flex min-w-0 items-center gap-2">
-                              <div className="h-7 w-7 shrink-0">
-                                <BagItemIcon itemId={pieceItemId} />
-                              </div>
-                              <div className="min-w-0 truncate font-bold text-amber-100">
-                                {def.nameTh}{' '}
-                                <span className="text-[10.5px] tabular-nums text-amber-300/85">
-                                  (ซ้ำ {sellable})
-                                </span>
-                              </div>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (onSellItem(pieceItemId, false)) {
-                                    notifyShop(`ขาย ${def.nameTh} 1 ชิ้น (+${sellPrice} ทอง)`);
-                                  }
-                                }}
-                                className="knight-btn whitespace-nowrap rounded border border-emerald-400/50 bg-emerald-950/80 px-2 py-1 text-[10.5px] font-bold text-emerald-200"
-                              >
-                                ขาย 1 (+{sellPrice})
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      }),
-                    )}
                   </div>
-                </div>
+                )}
               </div>
             )}
 

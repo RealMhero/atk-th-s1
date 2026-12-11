@@ -11,6 +11,7 @@ import { preloadTreeGlbModel } from './treeModel';
 import {
   type FantasyWorld,
   type InteractiveCrystal,
+  type MiningOreRuntime,
   seededRand,
   type WalkablePlatform,
   type WorldCollider,
@@ -20,6 +21,7 @@ import { buildWorldVfx, type WorldVfxController } from './vfxParticles';
 export type {
   FantasyWorld,
   InteractiveCrystal,
+  MiningOreRuntime,
   PortalRuntime,
   SparkParticle,
   WalkablePlatform,
@@ -76,6 +78,7 @@ function assembleFantasyWorld(
     colliders,
     crystals,
     portals: portalsAndLandmarks.portals,
+    miningOres: portalsAndLandmarks.miningOres,
     skyMaterial: sky.skyMaterial,
     surfaceHeightAt,
     spawnPunchSparks: vfx.spawnPunchSparks,
@@ -89,14 +92,14 @@ function assembleFantasyWorld(
       foliage.setQuality(quality, shadowsEnabled, isMobile);
       vfx.setQuality(quality, isMobile);
     },
-    update: (dt: number, _elapsed: number, freezeScenery = false) => {
+    update: (dt: number, _elapsed: number, freezeScenery = false, playerPos?: THREE.Vector3) => {
       if (!freezeScenery) {
         sceneryClock += dt;
       }
       foliage.update(sceneryClock);
       sky.update(sceneryClock);
       shrineAndCastle.update(dt, sceneryClock, freezeScenery);
-      portalsAndLandmarks.update(dt, sceneryClock);
+      portalsAndLandmarks.update(dt, sceneryClock, playerPos);
       vfx.update(dt, sceneryClock, freezeScenery, isMobile);
     },
     dispose: () => {
@@ -202,13 +205,13 @@ export async function createFantasyWorldAsync(
   await yieldFrame();
 
   onStep?.('กำลังจัดวางป่าไม้และก้อนหินตามพิกัดแผนที่...');
-  if (mapData.biome === 'heaven_forest') {
+  if (mapData.biome === 'heaven_forest' || mapData.biome === 'village') {
     await preloadTreeGlbModel();
   }
   const foliage = captureAdded(() => buildFoliageAndRocks(scene, textures, mapData, colliders, rand, track));
   await yieldFrame();
 
-  onStep?.('กำลังสร้างเทวสถาน คริสตัล และสิ่งก่อสร้าง...');
+  onStep?.('กำลังสร้างเทวสถานและสิ่งก่อสร้าง...');
   const shrineAndCastle = captureAdded(() =>
     buildShrineAndCastle(scene, textures, mapData, colliders, platforms, crystals, track),
   );

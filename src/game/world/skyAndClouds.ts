@@ -176,7 +176,7 @@ export function buildSkyAndClouds(
       skyUniforms.uBottomColor.value.set('#0e0508');
       if (scene.fog instanceof THREE.FogExp2) {
         scene.fog.color.set('#260e12');
-        scene.fog.density = 0.011;
+        scene.fog.density = 0.0145;
       }
       return;
     }
@@ -187,7 +187,7 @@ export function buildSkyAndClouds(
       skyUniforms.uBottomColor.value.set('#12131f');
       if (scene.fog instanceof THREE.FogExp2) {
         scene.fog.color.set('#2e2249');
-        scene.fog.density = 0.0095;
+        scene.fog.density = 0.0128;
       }
       return;
     }
@@ -201,7 +201,7 @@ export function buildSkyAndClouds(
       cloudUniforms.uOpacity.value = isSoftwareGl ? 0.82 : 0.88;
       if (scene.fog instanceof THREE.FogExp2) {
         scene.fog.color.set(biome === 'village' ? '#cce8da' : '#b7dcd0');
-        scene.fog.density = biome === 'village' ? 0.0038 : 0.0046;
+        scene.fog.density = biome === 'village' ? 0.0068 : 0.0076;
       }
     } else {
       skyUniforms.uTopColor.value.set('#0b1633');
@@ -212,7 +212,7 @@ export function buildSkyAndClouds(
       cloudUniforms.uOpacity.value = isSoftwareGl ? 0.72 : 0.78;
       if (scene.fog instanceof THREE.FogExp2) {
         scene.fog.color.set('#1e3a52');
-        scene.fog.density = 0.0054;
+        scene.fog.density = 0.0095;
       }
     }
   };

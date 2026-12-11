@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Sparkles, Users } from 'lucide-react';
+import { Hammer, Pickaxe, ShoppingBag, Sparkles, Users } from 'lucide-react';
 import type { AtmosphereMode, CameraPreset, HudSnapshot } from '../game/GameEngine';
 import type { WeaponMode } from '../game/character';
 import type { BagItemId } from '../game/inventory';
@@ -69,10 +69,15 @@ export interface GameHUDProps {
   onUseItem: (itemId: BagItemId) => boolean;
   onEquipArmorSet: (tier: ArmorSetTier) => { ok: boolean; message: string };
   onEquipGearPiece: (piece: GearPieceSlot, tier: GearSlotTier) => { ok: boolean; message: string };
-  onBuyShopItem: (itemId: 'hp_potion' | 'divine_elixir') => boolean;
+  onBuyShopItem: (itemId: 'hp_potion' | 'divine_elixir' | 'warp_scroll' | 'mining_gloves') => boolean;
+  onBuyShopGear: (tier: ArmorSetTier, target: GearPieceSlot | 'full_set') => { ok: boolean; message: string };
   onSellInventoryItem: (itemId: BagItemId, sellAll?: boolean) => boolean;
+  onOpenBlacksmith: () => void;
+  openShopCounter?: number;
+  onOpenShop: () => void;
+  onStartMining: () => void;
+  onToggleAutoMining: () => void;
   onToggleMute: () => void;
-  onSignOut: () => void;
   onRespawn: () => void;
   onSetGrassCullDistance: (meters: number) => void;
   onSetGrassLodDistance: (meters: number) => void;
@@ -88,7 +93,7 @@ const TOP_RIGHT_STRIP: ReadonlyArray<{
   { id: 'character', label: 'ข้อมูลตัวละคร', iconSrc: '/ui/menu-knight.webp' },
   { id: 'skills', label: 'สกิล', iconSrc: '/ui/menu-skills.webp' },
   { id: 'quests', label: 'ภารกิจ', iconSrc: '/ui/menu-quests.webp' },
-  { id: 'shop', label: 'ร้านค้า', iconSrc: '/ui/menu-shop.webp' },
+  { id: 'shop', label: 'ร้านค้า Cash', iconSrc: '/ui/menu-shop.webp' },
   { id: 'rank', label: 'เกียรติยศ', iconSrc: '/ui/menu-rank.webp' },
   { id: 'settings', label: 'ตั้งค่า', iconSrc: '/ui/gear-btn.webp' },
 ];
@@ -124,9 +129,14 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
   onEquipArmorSet,
   onEquipGearPiece,
   onBuyShopItem,
+  onBuyShopGear,
   onSellInventoryItem,
+  onOpenBlacksmith,
+  openShopCounter = 0,
+  onOpenShop,
+  onStartMining,
+  onToggleAutoMining,
   onToggleMute,
-  onSignOut,
   onRespawn,
   onSetGrassCullDistance,
   onSetGrassLodDistance,
@@ -136,6 +146,15 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
   const [bagOpen, setBagOpen] = useState(false);
   const [characterOpen, setCharacterOpen] = useState(false);
   const [knightModalTab, setKnightModalTab] = useState<KnightMenuTab | null>(null);
+
+  useEffect(() => {
+    if (openShopCounter > 0) {
+      setSettingsOpen(false);
+      setBagOpen(false);
+      setCharacterOpen(false);
+      setKnightModalTab('npc_shop');
+    }
+  }, [openShopCounter]);
 
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
   const closeBag = useCallback(() => setBagOpen(false), []);
@@ -264,7 +283,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           onWeaponModeChange={onWeaponModeChange}
           onOpenShop={() => {
             setBagOpen(false);
-            setKnightModalTab('shop');
+            setKnightModalTab('npc_shop');
           }}
         />
       )}
@@ -324,6 +343,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
             setBagOpen(true);
           }}
           onBuyItem={onBuyShopItem}
+          onBuyGear={onBuyShopGear}
           onSellItem={onSellInventoryItem}
         />
       )}
@@ -341,7 +361,6 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           onSetZoom={onSetZoom}
           onToggleMute={onToggleMute}
           onToggleFullscreen={onToggleFullscreen}
-          onSignOut={onSignOut}
         />
       )}
 
@@ -371,7 +390,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
             playerAtk={hud.playerAtk}
             playerDef={hud.playerDef}
             monstersSlain={hud.monstersSlain}
-            manaHits={hud.manaHits}
+            bossesSlain={hud.bossesSlain}
             highestDamage={hud.highestDamage}
             isDivine={isDivine}
           />
@@ -456,6 +475,121 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
             <Sparkles className="h-4 w-4 text-sky-300" aria-hidden="true" />
             <span>เข้าประตูวาป: {hud.nearbyPortal.label}</span>
           </button>
+        </div>
+      )}
+
+      {/* Nearby Blacksmith NPC Prompt */}
+      {hud.nearbyBlacksmith && !portalTransition.active && (
+        <div
+          className="pointer-events-auto relative z-30 mx-auto my-auto flex justify-center"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={onOpenBlacksmith}
+            className="knight-btn inline-flex items-center gap-2 rounded-xl border border-amber-300/85 bg-stone-950/92 px-4 py-2 text-xs font-extrabold text-amber-100 shadow-[0_8px_24px_rgba(245,158,11,0.35)] hover:brightness-110 sm:text-sm"
+          >
+            <Hammer className="h-4 w-4 text-amber-300" aria-hidden="true" />
+            <span>คุยกับช่างตีเหล็ก [E]</span>
+          </button>
+        </div>
+      )}
+
+      {/* Nearby Shopkeeper NPC Prompt */}
+      {hud.nearbyShopNpc && !portalTransition.active && (
+        <div
+          className="pointer-events-auto relative z-30 mx-auto my-auto flex justify-center"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={onOpenShop}
+            className="knight-btn inline-flex items-center gap-2 rounded-xl border border-sky-300/85 bg-stone-950/92 px-4 py-2 text-xs font-extrabold text-sky-100 shadow-[0_8px_24px_rgba(56,189,248,0.35)] hover:brightness-110 sm:text-sm"
+          >
+            <ShoppingBag className="h-4 w-4 text-sky-300" aria-hidden="true" />
+            <span>คุยกับร้านค้าจิปาถะ [E]</span>
+          </button>
+        </div>
+      )}
+
+      {/* Crystal Mine Interactive Prompt & Auto-Mining Progress */}
+      {(hud.mining.nearbyOreId || hud.mining.active || hud.mining.toast) && !portalTransition.active && (
+        <div
+          className="pointer-events-auto relative z-30 mx-auto my-auto flex w-[min(92vw,360px)] flex-col gap-1.5 rounded-xl border border-sky-400/65 bg-stone-950/92 px-3.5 py-2.5 text-amber-100 shadow-[0_10px_28px_rgba(14,165,233,0.35)]"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-extrabold text-sky-200">
+              <Pickaxe className="h-4 w-4 text-sky-300" aria-hidden="true" />
+              <span>{hud.mining.nearbyOreName ?? 'กองแร่ผนึกคริสตั้น'}</span>
+            </span>
+            <span className="flex items-center gap-1.5 rounded border border-sky-400/35 bg-stone-900 px-1.5 py-0.5 text-[10px] font-bold text-amber-200 tabular-nums">
+              <img
+                src="/ui/drops/crystal-seal-ore.webp"
+                alt=""
+                draggable={false}
+                className="h-4 w-4 shrink-0 rounded-sm object-contain"
+              />
+              <span>ผนึกคริสตั้น: {hud.inventory.crystalSeals.toLocaleString()}</span>
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 text-[10.5px]">
+            <span className="text-amber-100/80">
+              เวลาขุด: <strong className="text-sky-300">{hud.mining.durationSec.toFixed(0)} วิ / ชิ้น</strong>
+            </span>
+            {hud.mining.gloveDurability > 0 ? (
+              <span className="font-bold text-emerald-300 tabular-nums">
+                ถุงมือขุดแร่ ({hud.mining.gloveDurability}/100)
+              </span>
+            ) : (
+              <span className="text-amber-200/70">ไม่มีถุงมือขุดแร่</span>
+            )}
+          </div>
+
+          {hud.mining.active && (
+            <div className="space-y-1">
+              <div className="h-2.5 w-full overflow-hidden rounded-full border border-sky-400/45 bg-stone-900">
+                <div
+                  className="h-full bg-gradient-to-r from-sky-500 via-cyan-300 to-amber-300 transition-[width] duration-100"
+                  style={{ width: `${Math.round(hud.mining.progress * 100)}%` }}
+                />
+              </div>
+              <div className="flex justify-between text-[10px] font-bold text-sky-200 tabular-nums">
+                <span>{hud.mining.autoMode ? 'กำลังขุดแร่อัตโนมัติ...' : 'กำลังขุดแร่...'}</span>
+                <span>{Math.round(hud.mining.progress * 100)}%</span>
+              </div>
+            </div>
+          )}
+
+          {hud.mining.toast && (
+            <div className="rounded border border-emerald-400/45 bg-emerald-950/75 px-2 py-1 text-center text-[10.5px] font-bold text-emerald-200">
+              {hud.mining.toast}
+            </div>
+          )}
+
+          {hud.mining.nearbyOreId && (
+            <div className="flex items-center gap-2 pt-0.5">
+              <button
+                type="button"
+                onClick={onStartMining}
+                className="knight-btn flex-1 rounded-lg border border-sky-300/75 bg-sky-800/85 px-2.5 py-1.5 text-[11px] font-extrabold text-sky-50 hover:brightness-110"
+              >
+                ขุดแร่ [E]
+              </button>
+              <button
+                type="button"
+                onClick={onToggleAutoMining}
+                className={`knight-btn flex-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-extrabold hover:brightness-110 ${
+                  hud.mining.autoMode
+                    ? 'border-rose-300/80 bg-rose-800/85 text-rose-50'
+                    : 'border-amber-300/75 bg-amber-800/85 text-amber-50'
+                }`}
+              >
+                {hud.mining.autoMode ? 'หยุดออโต้ขุด' : 'ออโต้ขุด'}
+              </button>
+            </div>
+          )}
         </div>
       )}
 

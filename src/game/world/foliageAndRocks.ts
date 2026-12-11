@@ -15,6 +15,74 @@ export interface FoliageAndRocksController {
   setQuality: (quality: QualityLevel, shadowsEnabled: boolean, isMobile: boolean) => void;
 }
 
+function buildHeadstoneGeometry(): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.46, 0);
+  shape.lineTo(0.46, 0);
+  shape.lineTo(0.42, 1.15);
+  shape.absarc(0, 1.15, 0.42, 0, Math.PI, false);
+  shape.lineTo(-0.46, 0);
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.24,
+    bevelEnabled: true,
+    bevelThickness: 0.04,
+    bevelSize: 0.035,
+    bevelSegments: 2,
+    curveSegments: 10,
+  });
+  geo.translate(0, 0, -0.12);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function mergeTwoGeometries(a: THREE.BufferGeometry, b: THREE.BufferGeometry): THREE.BufferGeometry {
+  const ga = a.index ? a.toNonIndexed() : a.clone();
+  const gb = b.index ? b.toNonIndexed() : b.clone();
+  ga.computeVertexNormals();
+  gb.computeVertexNormals();
+
+  const posA = ga.getAttribute('position') as THREE.BufferAttribute;
+  const posB = gb.getAttribute('position') as THREE.BufferAttribute;
+  const normA = ga.getAttribute('normal') as THREE.BufferAttribute;
+  const normB = gb.getAttribute('normal') as THREE.BufferAttribute;
+  const uvA = ga.getAttribute('uv') as THREE.BufferAttribute | undefined;
+  const uvB = gb.getAttribute('uv') as THREE.BufferAttribute | undefined;
+
+  const totalCount = posA.count + posB.count;
+  const positions = new Float32Array(totalCount * 3);
+  const normals = new Float32Array(totalCount * 3);
+  const uvs = new Float32Array(totalCount * 2);
+
+  positions.set(posA.array as Float32Array, 0);
+  positions.set(posB.array as Float32Array, posA.count * 3);
+  normals.set(normA.array as Float32Array, 0);
+  normals.set(normB.array as Float32Array, normA.count * 3);
+  if (uvA) uvs.set(uvA.array as Float32Array, 0);
+  if (uvB) uvs.set(uvB.array as Float32Array, posA.count * 2);
+
+  ga.dispose();
+  gb.dispose();
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  merged.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+function buildGraveCrossGeometry(): THREE.BufferGeometry {
+  const post = new THREE.BoxGeometry(0.18, 1.85, 0.14);
+  post.translate(0, 0.925, 0);
+  const beam = new THREE.BoxGeometry(0.96, 0.16, 0.13);
+  beam.translate(0, 1.32, 0);
+  const cross = mergeTwoGeometries(post, beam);
+  post.dispose();
+  beam.dispose();
+  return cross;
+}
+
 export function buildFoliageAndRocks(
   scene: THREE.Scene,
   textures: ProceduralTexturePack,
@@ -29,8 +97,10 @@ export function buildFoliageAndRocks(
   const treeCount = treeCoords.length;
 
   const isHeavenForest = biome === 'heaven_forest';
+  const isVillage = biome === 'village';
   const isDeadForest = biome === 'ghost_wasteland';
   const isCave = biome === 'demon_cave';
+  const usesGlbTree = isHeavenForest || isVillage;
 
   const uLeafWindTime = { value: 0 };
 
@@ -50,7 +120,7 @@ export function buildFoliageAndRocks(
       const cosT = Math.cos(tilt);
       const sinT = Math.sin(tilt);
 
-      const grid = 2;
+      const grid = 1;
       const size = 2.52;
       for (let iy = 0; iy <= grid; iy++) {
         for (let ix = 0; ix <= grid; ix++) {
@@ -127,19 +197,12 @@ export function buildFoliageAndRocks(
   const dummy = new THREE.Object3D();
   const cColor = new THREE.Color();
 
-  // Procedural trees are used only for non-heaven_forest biomes;
-  // heaven_forest ("ป่าใต้ภูเขาสวรรค์") replaces every tree with Tonmai1-v1.glb.
-  let trunkInst: THREE.InstancedMesh | null = null;
-  let boughInst: THREE.InstancedMesh | null = null;
-  let leafInst: THREE.InstancedMesh | null = null;
-  let bloomInst: THREE.InstancedMesh | null = null;
   let glbTreeInst: THREE.InstancedMesh | null = null;
+  let graveMoundInst: THREE.InstancedMesh | null = null;
+  let headstoneInst: THREE.InstancedMesh | null = null;
+  let plinthInst: THREE.InstancedMesh | null = null;
+  let crossInst: THREE.InstancedMesh | null = null;
   let disposed = false;
-  let lastQuality: { quality: QualityLevel; shadowsEnabled: boolean; isMobile: boolean } = {
-    quality: 'high',
-    shadowsEnabled: true,
-    isMobile: false,
-  };
   let unsubTreeReady: (() => void) | null = null;
 
   track({
@@ -155,8 +218,8 @@ export function buildFoliageAndRocks(
     },
   });
 
-  if (isHeavenForest) {
-    // Register tree colliders immediately so physics stay consistent even before async mount completes
+  if (usesGlbTree) {
+    // Both "ป่าใต้ภูเขาสวรรค์" (heaven_forest) and "หมู่บ้านสเตมิน่า" (village) use Tonmai1-v1.glb exclusively
     for (let idx = 0; idx < treeCoords.length; idx++) {
       const t = treeCoords[idx];
       if (Math.hypot(t.x, t.z) < playableRadius + 4) {
@@ -203,8 +266,8 @@ export function buildFoliageAndRocks(
       }
       inst.instanceMatrix.needsUpdate = true;
       inst.computeBoundingSphere();
-      inst.castShadow = lastQuality.quality === 'low' ? false : lastQuality.shadowsEnabled;
-      inst.receiveShadow = true;
+      inst.castShadow = false;
+      inst.receiveShadow = false;
       glbTreeInst = inst;
       scene.add(inst);
     };
@@ -219,169 +282,168 @@ export function buildFoliageAndRocks(
         });
       }
     }
-  } else {
-    const trunkPts = [
-      new THREE.Vector2(0.95, 0.0),
-      new THREE.Vector2(0.72, 0.55),
-      new THREE.Vector2(0.54, 1.6),
-      new THREE.Vector2(0.44, 3.4),
-      new THREE.Vector2(0.34, 5.2),
-      new THREE.Vector2(0.22, 6.4),
-    ];
-    const trunkGeo = track(new THREE.LatheGeometry(trunkPts, 10));
-    trunkGeo.computeVertexNormals();
-    const trunkMat = track(
+  } else if (isDeadForest && treeCount > 0) {
+    // "ป่าร้างวิญญาน" (ghost_wasteland): ZERO trees; replaced completely with gravestones & weathered crosses
+    const moundGeo = track(new THREE.CylinderGeometry(0.62, 0.86, 0.28, 10));
+    moundGeo.scale(0.86, 1.0, 1.48);
+    moundGeo.translate(0, 0.10, 0);
+
+    const moundMat = track(
       new THREE.MeshStandardMaterial({
-        map: textures.barkColor,
-        bumpMap: textures.barkBump,
-        bumpScale: 0.36,
-        color: isDeadForest ? 0x3f3649 : 0xffffff,
-        roughness: 0.92,
+        map: textures.stoneRockColor,
+        bumpMap: textures.stoneRockBump,
+        bumpScale: 0.38,
+        color: 0x3b3542,
+        roughness: 0.96,
         metalness: 0.02,
       }),
     );
 
-    const boughGeo = track(new THREE.CylinderGeometry(0.09, 0.25, 3.85, 7));
-    boughGeo.translate(0, 1.9, 0);
-    boughGeo.rotateZ(0.76);
+    const plinthGeo = track(new THREE.BoxGeometry(1.18, 0.22, 0.56));
+    plinthGeo.translate(0, 0.11, 0);
 
-    const magicBloomGeo = track(new THREE.OctahedronGeometry(0.32, 0));
-    const magicBloomMat = track(
+    const headstoneGeo = track(buildHeadstoneGeometry());
+    const stoneGraveMat = track(
       new THREE.MeshStandardMaterial({
-        color: isDeadForest ? 0xc084fc : 0x7ef9ff,
-        emissive: isDeadForest ? 0x9333ea : 0x38bdf8,
-        emissiveIntensity: 1.4,
-        roughness: 0.25,
+        map: textures.stoneRockColor,
+        bumpMap: textures.stoneRockBump,
+        bumpScale: 0.34,
+        roughnessMap: textures.stoneRockRoughness,
+        color: 0x7e838e,
+        roughness: 0.9,
+        metalness: 0.06,
       }),
     );
 
-    const clustersPerTree = isDeadForest ? 6 : 30;
-    trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, Math.max(1, treeCount));
-    boughInst = new THREE.InstancedMesh(boughGeo, trunkMat, Math.max(1, treeCount * 4));
-    leafInst = new THREE.InstancedMesh(leafClusterGeo, leafMat, Math.max(1, treeCount * clustersPerTree));
-    bloomInst = new THREE.InstancedMesh(magicBloomGeo, magicBloomMat, Math.max(1, treeCount * 2));
+    const crossGeo = track(buildGraveCrossGeometry());
+    const crossMat = track(
+      new THREE.MeshStandardMaterial({
+        map: textures.barkColor,
+        bumpMap: textures.barkBump,
+        bumpScale: 0.3,
+        color: 0x5c4f4a,
+        roughness: 0.88,
+        metalness: 0.04,
+      }),
+    );
 
-    trunkInst.visible = treeCount > 0;
-    boughInst.visible = treeCount > 0;
-    leafInst.visible = treeCount > 0;
-    bloomInst.visible = treeCount > 0;
+    const headstoneIndexes: number[] = [];
+    const crossIndexes: number[] = [];
+    for (let idx = 0; idx < treeCoords.length; idx++) {
+      if (idx % 2 === 0 && !treeCoords[idx].isMagic) {
+        headstoneIndexes.push(idx);
+      } else {
+        crossIndexes.push(idx);
+      }
+    }
 
-    trunkInst.castShadow = true;
-    trunkInst.receiveShadow = true;
-    boughInst.castShadow = true;
-    leafInst.castShadow = true;
-    leafInst.receiveShadow = true;
+    graveMoundInst = new THREE.InstancedMesh(moundGeo, moundMat, treeCount);
+    plinthInst = new THREE.InstancedMesh(plinthGeo, stoneGraveMat, Math.max(1, headstoneIndexes.length));
+    headstoneInst = new THREE.InstancedMesh(headstoneGeo, stoneGraveMat, Math.max(1, headstoneIndexes.length));
+    crossInst = new THREE.InstancedMesh(crossGeo, crossMat, Math.max(1, crossIndexes.length));
 
-    const bColor = new THREE.Color();
+    graveMoundInst.castShadow = false;
+    graveMoundInst.receiveShadow = true;
+    plinthInst.visible = headstoneIndexes.length > 0;
+    plinthInst.castShadow = true;
+    plinthInst.receiveShadow = true;
+    headstoneInst.visible = headstoneIndexes.length > 0;
+    headstoneInst.castShadow = true;
+    headstoneInst.receiveShadow = true;
+    crossInst.visible = crossIndexes.length > 0;
+    crossInst.castShadow = true;
+    crossInst.receiveShadow = true;
 
-    treeCoords.forEach((t, idx) => {
+    const graveTint = new THREE.Color();
+    let headCursor = 0;
+    let crossCursor = 0;
+
+    for (let idx = 0; idx < treeCoords.length; idx++) {
+      const t = treeCoords[idx];
+      const scale = THREE.MathUtils.clamp(t.scale * 0.96, 0.82, 1.38);
       const gy = groundHeightAt(t.x, t.z, biome);
+      const yaw = t.rotY;
+      const sinY = Math.sin(yaw);
+      const cosY = Math.cos(yaw);
+
       if (Math.hypot(t.x, t.z) < playableRadius + 4) {
-        colliders.push({ x: t.x, z: t.z, radius: 0.88 * t.scale });
+        colliders.push({ x: t.x, z: t.z, radius: 0.72 * scale });
       }
 
-      dummy.position.set(t.x, gy - 0.18, t.z);
-      dummy.rotation.set((rand() - 0.5) * 0.08, t.rotY, (rand() - 0.5) * 0.08);
-      dummy.scale.setScalar(t.scale);
+      // Dirt mound stretched just in front (+local Z) of marker
+      dummy.position.set(t.x + sinY * 0.85 * scale, gy - 0.04, t.z + cosY * 0.85 * scale);
+      dummy.rotation.set(0, yaw, 0);
+      dummy.scale.set(scale, scale, scale);
       dummy.updateMatrix();
-      trunkInst!.setMatrixAt(idx, dummy.matrix);
+      graveMoundInst.setMatrixAt(idx, dummy.matrix);
+      graveTint.setHSL(0.76, 0.14, 0.24 + rand() * 0.08);
+      graveMoundInst.setColorAt(idx, graveTint);
 
-      for (let b = 0; b < 4; b++) {
-        dummy.position.set(t.x, gy + (3.4 + b * 0.45) * t.scale, t.z);
-        dummy.rotation.set(0, t.rotY + b * (Math.PI * 0.5) + 0.35, 0);
-        dummy.scale.setScalar(t.scale * (0.78 + (b % 2) * 0.2));
+      const tiltX = (rand() - 0.5) * 0.14;
+      const tiltZ = (rand() - 0.5) * 0.14;
+
+      if (idx % 2 === 0 && !t.isMagic) {
+        dummy.position.set(t.x, gy - 0.03, t.z);
+        dummy.rotation.set(tiltX * 0.4, yaw, tiltZ * 0.4);
+        dummy.scale.setScalar(scale);
         dummy.updateMatrix();
-        boughInst!.setMatrixAt(idx * 4 + b, dummy.matrix);
-      }
+        plinthInst.setMatrixAt(headCursor, dummy.matrix);
 
-      const baseHue = isDeadForest
-        ? 0.74 + (rand() - 0.5) * 0.08
-        : t.isMagic
-          ? 0.41 + (rand() - 0.5) * 0.12
-          : 0.28 + (rand() - 0.5) * 0.06;
-      const baseSat = isDeadForest ? 0.22 : t.isMagic ? 0.58 : 0.54;
-      const baseLight = isDeadForest ? 0.24 : t.isMagic ? 0.48 : 0.42;
-
-      for (let lIdx = 0; lIdx < clustersPerTree; lIdx++) {
-        let tierAng: number;
-        let horizR: number;
-        let heightY: number;
-        let lScale: number;
-        let lightShift: number;
-
-        if (lIdx < 10) {
-          tierAng = t.rotY + (lIdx / Math.max(1, Math.min(10, clustersPerTree))) * Math.PI * 2 + (rand() - 0.5) * 0.35;
-          horizR = (1.65 + rand() * 1.45) * t.scale;
-          heightY = (3.65 + rand() * 1.35) * t.scale;
-          lScale = t.scale * (isDeadForest ? 0.58 : 0.94 + rand() * 0.42);
-          lightShift = -0.07 + (rand() - 0.5) * 0.06;
-        } else if (lIdx < 21) {
-          tierAng = t.rotY + ((lIdx - 10) / 11) * Math.PI * 2 + 0.28 + (rand() - 0.5) * 0.35;
-          horizR = (1.0 + rand() * 1.35) * t.scale;
-          heightY = (4.8 + rand() * 1.4) * t.scale;
-          lScale = t.scale * (0.98 + rand() * 0.42);
-          lightShift = 0.0 + (rand() - 0.5) * 0.07;
-        } else if (lIdx < 28) {
-          tierAng = t.rotY + ((lIdx - 21) / 7) * Math.PI * 2 + 0.6 + (rand() - 0.5) * 0.4;
-          horizR = (0.4 + rand() * 0.95) * t.scale;
-          heightY = (6.05 + rand() * 1.15) * t.scale;
-          lScale = t.scale * (0.92 + rand() * 0.38);
-          lightShift = 0.08 + (rand() - 0.5) * 0.06;
+        dummy.position.set(t.x, gy + 0.16 * scale, t.z);
+        dummy.rotation.set(tiltX, yaw, tiltZ);
+        dummy.scale.setScalar(scale);
+        dummy.updateMatrix();
+        headstoneInst.setMatrixAt(headCursor, dummy.matrix);
+        graveTint.setHSL(0.62, 0.07, 0.46 + rand() * 0.16);
+        plinthInst.setColorAt(headCursor, graveTint);
+        headstoneInst.setColorAt(headCursor, graveTint);
+        headCursor++;
+      } else {
+        const markerScale = t.isMagic ? scale * 1.18 : scale;
+        dummy.position.set(t.x, gy - 0.04, t.z);
+        dummy.rotation.set(tiltX, yaw, tiltZ);
+        dummy.scale.setScalar(markerScale);
+        dummy.updateMatrix();
+        crossInst.setMatrixAt(crossCursor, dummy.matrix);
+        if (t.isMagic) {
+          graveTint.setHSL(0.73, 0.16, 0.52);
         } else {
-          tierAng = rand() * Math.PI * 2;
-          horizR = rand() * 0.52 * t.scale;
-          heightY = (5.4 + rand() * 1.9) * t.scale;
-          lScale = t.scale * (1.04 + rand() * 0.3);
-          lightShift = -0.03 + (lIdx - 28) * 0.08;
+          graveTint.setHSL(0.07, 0.16, 0.28 + rand() * 0.12);
         }
-
-        dummy.position.set(
-          t.x + Math.cos(tierAng) * horizR,
-          gy + heightY,
-          t.z + Math.sin(tierAng) * horizR,
-        );
-        dummy.rotation.set((rand() - 0.5) * 0.55, rand() * Math.PI * 2, (rand() - 0.5) * 0.55);
-        dummy.scale.set(lScale * 1.12, lScale * 0.94, lScale * 1.12);
-        dummy.updateMatrix();
-        const instId = idx * clustersPerTree + lIdx;
-        leafInst!.setMatrixAt(instId, dummy.matrix);
-
-        cColor.setHSL(baseHue + (rand() - 0.5) * 0.04, baseSat, THREE.MathUtils.clamp(baseLight + lightShift, 0.16, 0.72));
-        leafInst!.setColorAt(instId, cColor);
+        crossInst.setColorAt(crossCursor, graveTint);
+        crossCursor++;
       }
+    }
 
-      for (let m = 0; m < 2; m++) {
-        const ang = t.rotY + m * 3.1 + 1.2;
-        const dist = (1.8 + m * 0.5) * t.scale;
-        dummy.position.set(
-          t.x + Math.cos(ang) * dist,
-          gy + (3.9 + m * 0.6) * t.scale,
-          t.z + Math.sin(ang) * dist,
-        );
-        dummy.rotation.set(0, ang, 0);
-        dummy.scale.setScalar(t.isMagic ? t.scale : 0.001);
-        dummy.updateMatrix();
-        bloomInst!.setMatrixAt(idx * 2 + m, dummy.matrix);
-        bColor.set(isDeadForest ? (m === 0 ? 0xc084fc : 0x5eead4) : m === 0 ? 0x5eead4 : 0xc4b5fd);
-        bloomInst!.setColorAt(idx * 2 + m, bColor);
-      }
-    });
+    graveMoundInst.instanceMatrix.needsUpdate = true;
+    if (graveMoundInst.instanceColor) graveMoundInst.instanceColor.needsUpdate = true;
+    graveMoundInst.computeBoundingSphere();
+    scene.add(graveMoundInst);
 
-    if (treeCount > 0) {
-      [trunkInst, boughInst, leafInst, bloomInst].forEach((inst) => {
-        inst.instanceMatrix.needsUpdate = true;
-        if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-        inst.computeBoundingSphere();
-        scene.add(inst);
-      });
+    if (headstoneIndexes.length > 0) {
+      plinthInst.instanceMatrix.needsUpdate = true;
+      headstoneInst.instanceMatrix.needsUpdate = true;
+      if (plinthInst.instanceColor) plinthInst.instanceColor.needsUpdate = true;
+      if (headstoneInst.instanceColor) headstoneInst.instanceColor.needsUpdate = true;
+      plinthInst.computeBoundingSphere();
+      headstoneInst.computeBoundingSphere();
+      scene.add(plinthInst);
+      scene.add(headstoneInst);
+    }
+    if (crossIndexes.length > 0) {
+      crossInst.instanceMatrix.needsUpdate = true;
+      if (crossInst.instanceColor) crossInst.instanceColor.needsUpdate = true;
+      crossInst.computeBoundingSphere();
+      scene.add(crossInst);
     }
   }
 
-  const bushCount = isCave ? 0 : isDeadForest ? 90 : biome === 'village' ? 120 : 210;
+  // Low decorative bushes ONLY in lush biomes (zero green bushes in cave or ghost wasteland)
+  const bushCount = isCave || isDeadForest ? 0 : isVillage ? 18 : 65;
   const bushInst = new THREE.InstancedMesh(leafClusterGeo, leafMat, Math.max(1, bushCount));
   bushInst.visible = bushCount > 0;
-  bushInst.castShadow = true;
-  bushInst.receiveShadow = true;
+  bushInst.castShadow = false;
+  bushInst.receiveShadow = false;
 
   for (let i = 0; i < bushCount; i++) {
     let bx = 0;
@@ -398,6 +460,9 @@ export function buildFoliageAndRocks(
       bx = Math.cos(ang) * r;
       bz = Math.sin(ang) * r;
     }
+    if (biome === 'village' && Math.abs(bx) < 12.5 && bz > 36 && bz < 60) {
+      bz = -Math.abs(bz);
+    }
     const gy = groundHeightAt(bx, bz, biome);
     const bScale = 0.42 + rand() * 0.42;
     dummy.position.set(bx, gy + 0.3 * bScale, bz);
@@ -405,11 +470,7 @@ export function buildFoliageAndRocks(
     dummy.scale.set(bScale * 1.24, bScale * 0.74, bScale * 1.24);
     dummy.updateMatrix();
     bushInst.setMatrixAt(i, dummy.matrix);
-    if (isDeadForest) {
-      cColor.setHSL(0.74 + (rand() - 0.5) * 0.06, 0.18, 0.22 + rand() * 0.1);
-    } else {
-      cColor.setHSL(0.28 + (rand() - 0.5) * 0.07, 0.52 + rand() * 0.14, 0.34 + rand() * 0.14);
-    }
+    cColor.setHSL(0.28 + (rand() - 0.5) * 0.07, 0.52 + rand() * 0.14, 0.34 + rand() * 0.14);
     bushInst.setColorAt(i, cColor);
   }
   if (bushCount > 0) {
@@ -420,7 +481,7 @@ export function buildFoliageAndRocks(
   }
 
   // Sculpted Craggy Granite & Cavern Boulders
-  const rockGeo = track(new THREE.IcosahedronGeometry(1.18, 2));
+  const rockGeo = track(new THREE.IcosahedronGeometry(1.18, 1));
   const rPos = rockGeo.attributes.position;
   for (let i = 0; i < rPos.count; i++) {
     const vx = rPos.getX(i);
@@ -478,30 +539,15 @@ export function buildFoliageAndRocks(
     update: (sceneryClock: number) => {
       uLeafWindTime.value = sceneryClock;
     },
-    setQuality: (quality: QualityLevel, shadowsEnabled: boolean, isMobile: boolean) => {
-      lastQuality = { quality, shadowsEnabled, isMobile };
-      if (quality === 'low') {
-        if (trunkInst) trunkInst.castShadow = false;
-        if (boughInst) boughInst.castShadow = false;
-        if (leafInst) leafInst.castShadow = false;
-        if (glbTreeInst) glbTreeInst.castShadow = false;
-        bushInst.castShadow = false;
-        rockInst.castShadow = false;
-      } else if (quality === 'medium') {
-        if (trunkInst) trunkInst.castShadow = shadowsEnabled;
-        if (boughInst) boughInst.castShadow = shadowsEnabled;
-        if (leafInst) leafInst.castShadow = false;
-        if (glbTreeInst) glbTreeInst.castShadow = shadowsEnabled;
-        bushInst.castShadow = false;
-        rockInst.castShadow = shadowsEnabled;
-      } else {
-        if (trunkInst) trunkInst.castShadow = shadowsEnabled;
-        if (boughInst) boughInst.castShadow = shadowsEnabled;
-        if (leafInst) leafInst.castShadow = !isMobile && shadowsEnabled;
-        if (glbTreeInst) glbTreeInst.castShadow = shadowsEnabled;
-        bushInst.castShadow = !isMobile && shadowsEnabled;
-        rockInst.castShadow = shadowsEnabled;
-      }
+    setQuality: (quality: QualityLevel, shadowsEnabled: boolean, _isMobile: boolean) => {
+      const castMeshShadows = quality !== 'low' && shadowsEnabled;
+      if (glbTreeInst) glbTreeInst.castShadow = false;
+      if (graveMoundInst) graveMoundInst.castShadow = false;
+      if (plinthInst) plinthInst.castShadow = castMeshShadows;
+      if (headstoneInst) headstoneInst.castShadow = castMeshShadows;
+      if (crossInst) crossInst.castShadow = castMeshShadows;
+      bushInst.castShadow = false;
+      rockInst.castShadow = castMeshShadows;
     },
   };
 }
